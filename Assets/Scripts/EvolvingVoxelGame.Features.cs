@@ -2485,9 +2485,8 @@ public sealed partial class EvolvingVoxelGame
         }
 
         int precisionTier = GetGlobalObjectPrecisionTier(evolved);
-        int trunkHeight = evolved
-            ? random.Next(6, 10) + precisionTier - 1
-            : random.Next(4, 7) + Mathf.Max(0, precisionTier - 2);
+        FloraConceptProfile floraConcept = GetFloraConceptProfile(evolved);
+        int trunkHeight = random.Next(floraConcept.TrunkMin, floraConcept.TrunkMax + 1);
         for (int y = 1; y <= trunkHeight + 2; y++)
         {
             Vector3Int checkPosition = new Vector3Int(column.x, surfaceY + y, column.y);
@@ -2502,32 +2501,88 @@ public sealed partial class EvolvingVoxelGame
             SetBlock(new Vector3Int(column.x, surfaceY + y, column.y), VoxelBlockType.Wood, false);
         }
 
-        int canopyRadius = evolved
-            ? 3 + (precisionTier >= 3 ? 1 : 0)
-            : (precisionTier >= 2 ? 3 : 2);
+        int canopyRadius = floraConcept.CanopyRadius;
         int canopyY = surfaceY + trunkHeight;
-        StampRoundedFoliageCluster(column, canopyY + (precisionTier >= 2 ? 1 : 0), canopyRadius, precisionTier >= 2 ? 2 : 1, VoxelBlockType.Leaves, evolved, VoxelBlockType.Bloom);
-
-        if (precisionTier >= 2)
+        if (floraConcept.Kind == FloraConceptKind.Palm)
         {
-            int branchHeight = canopyY - 1;
+            int frondY = canopyY + 1;
+            SetBlock(new Vector3Int(column.x, frondY + 1, column.y), VoxelBlockType.Leaves, false);
             for (int i = 0; i < CardinalOffsets.Length; i++)
             {
                 Vector2Int offset = CardinalOffsets[i];
-                if (random.NextDouble() <= (precisionTier >= 3 ? 0.2 : 0.38))
+                int frondLength = canopyRadius + 1;
+                for (int step = 1; step <= frondLength; step++)
                 {
-                    continue;
+                    int y = frondY + (step == 1 ? 1 : (step == frondLength ? 0 : 1));
+                    Vector2Int frond = column + offset * step;
+                    SetBlock(new Vector3Int(frond.x, y, frond.y), VoxelBlockType.Leaves, false);
                 }
+            }
 
-                int branchLength = precisionTier >= 3 ? 2 : 1;
-                Vector2Int branchEnd = column;
-                for (int step = 1; step <= branchLength; step++)
+            if (precisionTier >= 3)
+            {
+                Vector2Int[] diagonalOffsets =
                 {
-                    branchEnd = column + offset * step;
-                    SetBlock(new Vector3Int(branchEnd.x, branchHeight + (step > 1 ? 1 : 0), branchEnd.y), VoxelBlockType.Wood, false);
+                    new Vector2Int(1, 1),
+                    new Vector2Int(1, -1),
+                    new Vector2Int(-1, 1),
+                    new Vector2Int(-1, -1)
+                };
+                for (int i = 0; i < diagonalOffsets.Length; i++)
+                {
+                    Vector2Int diagonal = column + diagonalOffsets[i] * 2;
+                    SetBlock(new Vector3Int(diagonal.x, frondY, diagonal.y), VoxelBlockType.Leaves, false);
                 }
+            }
+        }
+        else if (floraConcept.Kind == FloraConceptKind.Conifer)
+        {
+            for (int layer = 0; layer <= floraConcept.CanopyVerticalRadius + 2; layer++)
+            {
+                int layerRadius = Mathf.Max(1, canopyRadius - Mathf.FloorToInt(layer * 0.6f));
+                int layerY = canopyY + 1 - layer;
+                StampRoundedFoliageCluster(column, layerY, layerRadius, 1, VoxelBlockType.Leaves, false, VoxelBlockType.Bloom);
+            }
 
-                StampRoundedFoliageCluster(branchEnd, branchHeight + 1, 1 + (precisionTier >= 3 ? 1 : 0), 1, VoxelBlockType.Leaves, precisionTier >= 3 && random.NextDouble() > 0.45, VoxelBlockType.Bloom);
+            SetBlock(new Vector3Int(column.x, canopyY + 2, column.y), VoxelBlockType.Leaves, false);
+        }
+        else if (floraConcept.Kind == FloraConceptKind.Shrub)
+        {
+            StampRoundedFoliageCluster(column, canopyY, canopyRadius + 1, floraConcept.CanopyVerticalRadius, VoxelBlockType.Leaves, precisionTier >= 3, VoxelBlockType.Bloom);
+            if (precisionTier >= 3)
+            {
+                for (int i = 0; i < CardinalOffsets.Length; i++)
+                {
+                    Vector2Int offset = CardinalOffsets[i];
+                    SetBlock(new Vector3Int(column.x + offset.x, canopyY - 1, column.y + offset.y), VoxelBlockType.Wood, false);
+                }
+            }
+        }
+        else
+        {
+            StampRoundedFoliageCluster(column, canopyY + (precisionTier >= 2 ? 1 : 0), canopyRadius, floraConcept.CanopyVerticalRadius, VoxelBlockType.Leaves, evolved, VoxelBlockType.Bloom);
+
+            if (floraConcept.HasSideBranches && precisionTier >= 2)
+            {
+                int branchHeight = canopyY - 1;
+                for (int i = 0; i < CardinalOffsets.Length; i++)
+                {
+                    Vector2Int offset = CardinalOffsets[i];
+                    if (random.NextDouble() <= (precisionTier >= 3 ? 0.2 : 0.38))
+                    {
+                        continue;
+                    }
+
+                    int branchLength = precisionTier >= 3 ? 2 : 1;
+                    Vector2Int branchEnd = column;
+                    for (int step = 1; step <= branchLength; step++)
+                    {
+                        branchEnd = column + offset * step;
+                        SetBlock(new Vector3Int(branchEnd.x, branchHeight + (step > 1 ? 1 : 0), branchEnd.y), VoxelBlockType.Wood, false);
+                    }
+
+                    StampRoundedFoliageCluster(branchEnd, branchHeight + 1, 1 + (precisionTier >= 3 ? 1 : 0), 1, VoxelBlockType.Leaves, precisionTier >= 3 && random.NextDouble() > 0.45, VoxelBlockType.Bloom);
+                }
             }
         }
 

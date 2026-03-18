@@ -467,13 +467,14 @@ public sealed partial class EvolvingVoxelGame
         int variant = SelectNovelFeatureVariant("semantic-mobility", 3, center.x * 83 + center.y * 11);
         int precisionTier = GetGlobalObjectPrecisionTier(evolved);
         bool automotive = OpenAssetSuggestsAutomotiveVehicle() || ((MobilityTheme == "automotive" || VehicleDensity > 0.38f) && !OpenAssetSuggestsCartVehicle());
+        MobilityConceptProfile mobilityConcept = GetMobilityConceptProfile(automotive);
         VoxelBlockType wheel = VoxelBlockType.Basalt;
         VoxelBlockType body = automotive
             ? (HasOpenAssetToken("metal", "industrial") ? VoxelBlockType.Slate : (PrefersClassicalSculpture ? VoxelBlockType.Marble : (CivilizationTheme == "urban" ? VoxelBlockType.Slate : VoxelBlockType.Brick)))
             : (CivilizationTheme == "maritime" ? VoxelBlockType.Wood : VoxelBlockType.Brick);
         VoxelBlockType trim = automotive ? VoxelBlockType.Glowstone : VoxelBlockType.Wood;
-        int halfLength = automotive ? (OpenAssetSuggestsHeavyVehicle() ? 3 : 2) : (OpenAssetSuggestsCartVehicle() ? 2 : 1);
-        int halfWidth = 1;
+        int halfLength = mobilityConcept.HalfLength;
+        int halfWidth = mobilityConcept.HalfWidth;
 
         for (int length = -halfLength; length <= halfLength; length++)
         {
@@ -550,6 +551,51 @@ public sealed partial class EvolvingVoxelGame
                 SetBlock(new Vector3Int(center.x + side.x * 2, roadY + 3, center.y + side.y * 2), wheel, false);
                 SetBlock(new Vector3Int(center.x - side.x * 2, roadY + 3, center.y - side.y * 2), wheel, false);
             }
+
+            if (mobilityConcept.Kind == MobilityConceptKind.Cargo || mobilityConcept.HasCargoBox)
+            {
+                for (int length = -halfLength; length <= 0; length++)
+                {
+                    for (int width = -halfWidth; width <= halfWidth; width++)
+                    {
+                        Vector2Int cargoColumn = center + forward * length + side * width;
+                        SetBlock(new Vector3Int(cargoColumn.x, roadY + 4, cargoColumn.y), body, false);
+                        if (precisionTier >= 2)
+                        {
+                            SetBlock(new Vector3Int(cargoColumn.x, roadY + 5, cargoColumn.y), body, false);
+                        }
+                    }
+                }
+            }
+            else if (mobilityConcept.HasCargoBed)
+            {
+                for (int length = -halfLength; length <= -1; length++)
+                {
+                    for (int width = -halfWidth; width <= halfWidth; width++)
+                    {
+                        Vector2Int bedColumn = center + forward * length + side * width;
+                        SetBlock(new Vector3Int(bedColumn.x, roadY + 3, bedColumn.y), body, false);
+                        if (Mathf.Abs(width) == halfWidth)
+                        {
+                            SetBlock(new Vector3Int(bedColumn.x, roadY + 4, bedColumn.y), trim, false);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                SetBlock(new Vector3Int(center.x - forward.x * halfLength, roadY + 4, center.y - forward.y * halfLength), body, false);
+            }
+
+            if (mobilityConcept.HasRoofRack && precisionTier >= 2)
+            {
+                for (int length = -1; length <= 1; length++)
+                {
+                    Vector2Int rackColumn = center + forward * length;
+                    SetBlock(new Vector3Int(rackColumn.x + side.x, roadY + 5, rackColumn.y + side.y), trim, false);
+                    SetBlock(new Vector3Int(rackColumn.x - side.x, roadY + 5, rackColumn.y - side.y), trim, false);
+                }
+            }
         }
         else
         {
@@ -582,6 +628,18 @@ public sealed partial class EvolvingVoxelGame
                 SetBlock(new Vector3Int(center.x + side.x * 2, roadY + 4, center.y + side.y * 2), trim, false);
                 SetBlock(new Vector3Int(center.x - side.x * 2, roadY + 4, center.y - side.y * 2), trim, false);
                 SetBlock(new Vector3Int(center.x, roadY + 5, center.y), trim, false);
+            }
+
+            if (mobilityConcept.HasCanopy)
+            {
+                for (int lateral = -1; lateral <= 1; lateral += 2)
+                {
+                    Vector2Int postColumn = center + side * lateral;
+                    SetBlock(new Vector3Int(postColumn.x, roadY + 4, postColumn.y), trim, false);
+                    SetBlock(new Vector3Int(postColumn.x, roadY + 5, postColumn.y), trim, false);
+                }
+
+                SetBlock(new Vector3Int(center.x, roadY + 6, center.y), trim, false);
             }
         }
 
@@ -698,6 +756,7 @@ public sealed partial class EvolvingVoxelGame
         int variant = SelectNovelFeatureVariant("semantic-iconic", 4, center.x * 73 + center.y * 37);
         bool assetDrivenStatue = OpenAssetSuggestsIconicStatue();
         bool assetDrivenColumn = OpenAssetSuggestsColumnMonument();
+        IconicConceptProfile iconicConcept = GetIconicConceptProfile(elaborate || assetDrivenStatue);
         VoxelBlockType body = (PrefersClassicalSculpture || HasOpenAssetToken("marble", "stone", "limestone"))
             ? VoxelBlockType.Marble
             : (IconographyTheme == "guardian" ? VoxelBlockType.Stone : (IconographyTheme == "wayfinder" || assetDrivenColumn ? VoxelBlockType.Slate : VoxelBlockType.Brick));
@@ -718,23 +777,25 @@ public sealed partial class EvolvingVoxelGame
             }
         }
 
-        if (PrefersClassicalSculpture || assetDrivenStatue)
+        if (iconicConcept.Kind == IconicConceptKind.Humanoid || PrefersClassicalSculpture || assetDrivenStatue)
         {
             Vector2Int forward = variant % 2 == 0 ? Vector2Int.up : Vector2Int.right;
             Vector2Int side = new Vector2Int(-forward.y, forward.x);
-            BuildHumanoidStatueFigure(center, baseY, forward, side, body, accent, variant, elaborate ? 3 : 2, true);
+            BuildHumanoidStatueFigure(center, baseY, forward, side, body, accent, variant, iconicConcept.DetailTier, true);
         }
-        else if (IconographyTheme == "wayfinder" || IconographyTheme == "maritime-marker" || assetDrivenColumn)
+        else if (iconicConcept.Kind == IconicConceptKind.Guardian)
         {
-            for (int y = baseY + 3; y <= baseY + 10; y++)
-            {
-                SetBlock(new Vector3Int(center.x, y, center.y), body, false);
-            }
-
-            SetBlock(new Vector3Int(center.x, baseY + 11, center.y), accent, false);
-            SetBlock(new Vector3Int(center.x - 1, baseY + 9, center.y), accent, false);
-            SetBlock(new Vector3Int(center.x + 1, baseY + 9, center.y), accent, false);
-            SetBlock(new Vector3Int(center.x, baseY + 9, center.y - 1), accent, false);
+            Vector2Int forward = variant % 2 == 0 ? Vector2Int.up : Vector2Int.right;
+            Vector2Int side = new Vector2Int(-forward.y, forward.x);
+            BuildGuardianStatueFigure(center, baseY, forward, side, body, accent, iconicConcept.DetailTier, iconicConcept.Winged);
+        }
+        else if (iconicConcept.Kind == IconicConceptKind.Obelisk)
+        {
+            BuildObeliskIconFigure(center, baseY, body, accent, iconicConcept.Elaborate);
+        }
+        else if (iconicConcept.Kind == IconicConceptKind.Column || IconographyTheme == "wayfinder" || IconographyTheme == "maritime-marker" || assetDrivenColumn)
+        {
+            BuildColumnIconFigure(center, baseY, body, accent, iconicConcept.Elaborate);
         }
         else
         {

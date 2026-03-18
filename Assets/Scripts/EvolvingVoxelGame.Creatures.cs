@@ -397,6 +397,11 @@ public sealed partial class EvolvingVoxelGame
             }
         }
 
+        if (TryResolveCreatureConceptFromCorpus(out CreatureReferenceKind conceptKind))
+        {
+            return FindProfile(conceptKind);
+        }
+
         if (OpenAssetSuggestsAerialCreature())
         {
             return GetFlyingBiasedProfile();
