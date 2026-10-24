@@ -9,8 +9,10 @@ public static class DreamMotionChecks
     {
         DreamMotionLibrary library = DreamMotionEvolution.CreateDefault(9123);
         foreach (DreamMotionGenome action in library.actions) Require(DreamMotionEvolution.IsValid(action), "baseline motion failed physics bounds");
+        DreamLearningChecks.SeedEvidence(library, 12);
         var signatures = new HashSet<int>();
         for (int i = 0; i < 1400; i++) {
+            if (i % 20 == 0) DreamLearningChecks.SeedEvidence(library, 1);
             DreamMotionEvolution.TryEvolve(library, 331 + i * 97);
             Require(library.actions.Count >= 7 && library.actions.Count <= 24, "unbounded action archive");
             foreach (DreamMotionGenome action in library.actions) {
@@ -18,7 +20,20 @@ public static class DreamMotionChecks
                 signatures.Add(DreamMotionEvolution.Signature(action));
             }
         }
-        Require(library.accepted > 100 && library.rejected > 0 && signatures.Count > 100, "motion search does not generate diverse accepted/rejected proposals");
+        Require(library.accepted > 0 && library.rejected > 0 && signatures.Count > 12,
+            "evidence-backed motion search did not exercise safe candidates and rejected proposals");
+        Require(library.actions.Exists(a => a.neuralGain != Vector4.zero || a.sensoryGain != Vector4.zero || a.motorBias != Vector4.zero),
+            "new motion variants contain no executable motor synapse changes");
+        DreamMotionGenome plain = DreamMotionEvolution.CreateDefault(12).actions[0];
+        DreamMotionGenome rewired = DreamMotionEvolution.CloneAction(plain);
+        rewired.sensoryGain = new Vector4(.65f, -.5f, .4f, .6f);
+        rewired.motorBias = new Vector4(.15f, 0f, .1f, .2f);
+        var motorSenses = new DreamNeuralSenses { bearing = .8f, playerApproach = -.7f, stuck = .5f, hasWaypoint = true };
+        Require(DreamMotionEvolution.IsValid(rewired) && DreamMotionEvolution.Signature(plain) != DreamMotionEvolution.Signature(rewired),
+            "motor synapses are absent from validated, archived action identity");
+        Require(Mathf.Abs(DreamMotionEvolution.MotorResponse(plain, library.brain, motorSenses, 0) -
+            DreamMotionEvolution.MotorResponse(rewired, library.brain, motorSenses, 0)) > .3f,
+            "motor evolution changed genes without changing response to the same senses");
         DreamMotionLibrary copy = DreamMotionEvolution.Clone(library);
         float original = library.actions[0].sequence[0].headYaw;
         copy.actions[0].sequence[0].headYaw = 999f;
@@ -32,6 +47,8 @@ public static class DreamMotionChecks
         Require(!DreamMotionEvolution.IsValid(copy.actions[0]), "NaN pose accepted");
         copy = DreamMotionEvolution.Clone(library); copy.actions[0].footLift = 3f;
         Require(!DreamMotionEvolution.IsValid(copy.actions[0]), "airborne gait accepted");
+        copy = DreamMotionEvolution.Clone(library); copy.actions[0].sensoryGain = new Vector4(float.NaN, 0f, 0f, 0f);
+        Require(!DreamMotionEvolution.IsValid(copy.actions[0]), "nonfinite motor synapse accepted");
         string saved = JsonUtility.ToJson(library);
         DreamMotionLibrary restored = DreamMotionEvolution.Clone(JsonUtility.FromJson<DreamMotionLibrary>(saved));
         Require(restored.accepted == library.accepted && restored.actions.Count == library.actions.Count, "motion archive restore lost generations");
@@ -49,7 +66,7 @@ public static class DreamMotionChecks
                 velocity = currentVelocity; previous = current;
             }
         }
-        Debug.Log("DREAM_MOTION_ALGORITHMS_PASS: 1400 proposals; " + library.accepted + " accepted, " + library.rejected + " rejected; " + signatures.Count + " distinct motion signatures; bounded interpolation and archive round trip");
+        Debug.Log("DREAM_MOTION_ALGORITHMS_PASS: 1400 proposals; " + library.accepted + " accepted, " + library.rejected + " rejected; " + signatures.Count + " distinct motion signatures; inherited sensory motor synapses; bounded interpolation and archive round trip");
     }
 
     public static void ValidateRuntime()

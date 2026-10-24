@@ -10,7 +10,7 @@ using UnityEditor;
 /// <summary>Imports user-authorized photos as temporary, metadata-free thumbnails.</summary>
 public static class AlbumPhotoImportBridge
 {
-    public const int MaxPhotos = 12;
+    public const int MaxPhotos = AlbumDreamAnalysis.MaximumPhotos;
     public const int ThumbnailMaxDimension = 128;
 
     [Serializable]
@@ -20,6 +20,9 @@ public static class AlbumPhotoImportBridge
         public string kind;
         public string image;
         public string message;
+        public int total;
+        public int selected;
+        public int processed;
     }
 
     public static bool IsAvailable
@@ -39,13 +42,13 @@ public static class AlbumPhotoImportBridge
         get
         {
 #if UNITY_EDITOR
-            return "编辑器：选择一张导出的 PNG/JPG（≤32 MB）；没有人物/动物识别，使用抽象生物。";
+            return "编辑器：选择一个导出的相册文件夹，合并其中的 PNG/JPG；超过 64 张时均匀抽样。单图 ≤32 MB / 2400 万像素；暂不识别人物或动物。";
 #elif UNITY_ANDROID
-            return "从系统选择器选择照片，每批最多 12 张。";
+            return "Android：选择一个相册文件夹，或多选同一相册的一组照片。只读取选定范围；超过 64 张时均匀抽样。";
 #elif UNITY_STANDALONE_OSX
-            return "macOS：点击后请求系统相册授权；从允许访问且已下载到本机的照片中随机抽取最多 12 张。";
+            return "macOS：授权后选择一个相册；合并其本地照片，超过 64 张时均匀抽样。也可明确选择已授权图库。";
 #elif UNITY_IOS
-            return "从系统照片选择器选择照片，每批最多 12 张。";
+            return "iOS：授权后选择整个相册；合并其中本地可用的照片，超过 64 张时均匀抽样。有限授权时只能读取获准内容。";
 #else
             return "当前平台暂不支持照片导入。";
 #endif
@@ -81,7 +84,7 @@ public static class AlbumPhotoImportBridge
             return;
         lock (PendingEvents)
         {
-            if (PendingEvents.Count < 96)
+            if (PendingEvents.Count < MaxPhotos * 3 + 8)
                 PendingEvents.Enqueue(new KeyValuePair<string, string>(target, payload));
         }
     }
@@ -96,7 +99,7 @@ public static class AlbumPhotoImportBridge
         try
         {
 #if UNITY_EDITOR
-            PickEditorPhoto(receiver, requestId);
+            PickEditorAlbum(receiver, requestId, maxPhotos);
 #elif UNITY_ANDROID
             using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
@@ -134,7 +137,9 @@ public static class AlbumPhotoImportBridge
             return;
         try
         {
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_EDITOR
+            if (editorRequest == requestId) StopEditorImport();
+#elif UNITY_ANDROID
             using (var picker = new AndroidJavaClass("com.albumdream.photos.AlbumDreamPhotoPicker"))
                 picker.CallStatic("cancel", requestId);
 #elif (UNITY_IOS || UNITY_STANDALONE_OSX) && !UNITY_EDITOR
@@ -181,11 +186,13 @@ public static class AlbumPhotoImportBridge
 #endif
     }
 
-    private static void Send(string receiver, string requestId, string kind, string image = null, string message = null)
+    private static void Send(string receiver, string requestId, string kind, string image = null, string message = null,
+        int total = 0, int selected = 0, int processed = 0)
     {
         Deliver(receiver, JsonUtility.ToJson(new PhotoEvent
         {
-            requestId = requestId, kind = kind, image = image, message = message
+            requestId = requestId, kind = kind, image = image, message = message,
+            total = total, selected = selected, processed = processed
         }));
     }
 
@@ -197,16 +204,88 @@ public static class AlbumPhotoImportBridge
     }
 
 #if UNITY_EDITOR
-    private static void PickEditorPhoto(string receiver, string requestId)
+    private static string editorReceiver, editorRequest;
+    private static string[] editorPaths;
+    private static int editorIndex, editorTotal;
+
+    private static void PickEditorAlbum(string receiver, string requestId, int maxPhotos)
     {
-        var path = EditorUtility.OpenFilePanelWithFilters("选择用于梦境的照片（仅本地处理）", "",
-            new[] { "照片", "png,jpg,jpeg" });
-        if (string.IsNullOrEmpty(path))
+        if (!string.IsNullOrEmpty(editorRequest))
         {
-            Send(receiver, requestId, "cancel");
+            Send(receiver, requestId, "error");
             return;
         }
+        var folder = EditorUtility.OpenFolderPanel("选择导出的相册文件夹（只读取此文件夹的 PNG/JPG）", "", "");
+        if (string.IsNullOrEmpty(folder)) { Send(receiver, requestId, "cancel"); return; }
+        try
+        {
+            var paths = SelectEditorAlbumPaths(folder, maxPhotos, out var total);
+            if (paths.Length < 2) { Send(receiver, requestId, "error"); return; }
+            editorReceiver = receiver;
+            editorRequest = requestId;
+            editorPaths = paths;
+            editorTotal = total;
+            editorIndex = 0;
+            Send(receiver, requestId, "collection", total: total, selected: paths.Length);
+            EditorApplication.update += ImportNextEditorPhoto;
+        }
+        catch (UnauthorizedAccessException) { Send(receiver, requestId, "denied"); }
+        catch (Exception) { Send(receiver, requestId, "error"); }
+    }
 
+    // Only the explicitly chosen folder is enumerated: no recursion or adjacent albums.
+    // File count is bounded before sorting; pixel memory is allocated one photo at a time.
+    internal static string[] SelectEditorAlbumPaths(string folder, int limit, out int total)
+    {
+        var files = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(folder, "*", SearchOption.TopDirectoryOnly))
+        {
+            var extension = Path.GetExtension(path);
+            if (!string.Equals(extension, ".png", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(extension, ".jpg", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(extension, ".jpeg", StringComparison.OrdinalIgnoreCase)) continue;
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+            if (files.Count >= 100000) throw new InvalidDataException("Album exceeds file enumeration budget.");
+            files.Add(path);
+        }
+        files.Sort(StringComparer.Ordinal);
+        total = files.Count;
+        int count = Math.Min(total, Mathf.Clamp(limit, 1, MaxPhotos));
+        var selection = new string[count];
+        for (int i = 0; i < count; i++)
+            selection[i] = files[count <= 1 ? 0 : (int)((long)i * (total - 1) / (count - 1))];
+        return selection;
+    }
+
+    private static void StopEditorImport()
+    {
+        EditorApplication.update -= ImportNextEditorPhoto;
+        if (editorPaths != null) Array.Clear(editorPaths, 0, editorPaths.Length);
+        editorPaths = null;
+        editorReceiver = editorRequest = null;
+        editorIndex = editorTotal = 0;
+    }
+
+    private static void ImportNextEditorPhoto()
+    {
+        if (editorPaths == null || string.IsNullOrEmpty(editorRequest)) { StopEditorImport(); return; }
+        var receiver = editorReceiver;
+        var request = editorRequest;
+        if (editorIndex >= editorPaths.Length)
+        {
+            StopEditorImport();
+            Send(receiver, request, "complete");
+            return;
+        }
+        var path = editorPaths[editorIndex++];
+        var encoded = ReadEditorThumbnail(path);
+        if (editorRequest != request) return;
+        if (encoded != null) Send(receiver, request, "photo", encoded);
+        Send(receiver, request, "progress", total: editorTotal, selected: editorPaths.Length, processed: editorIndex);
+    }
+
+    private static string ReadEditorThumbnail(string path)
+    {
         Texture2D source = null;
         Texture2D thumbnail = null;
         byte[] original = null;
@@ -262,17 +341,11 @@ public static class AlbumPhotoImportBridge
                 thumbnail.SetPixel(x, th - 1 - y, source.GetPixelBilinear(sx, 1 - sy));
             }
             thumbnail.Apply(false, false);
-            Send(receiver, requestId, "photo", Convert.ToBase64String(thumbnail.EncodeToPNG()));
-            Send(receiver, requestId, "complete");
+            var png = thumbnail.EncodeToPNG();
+            try { return Convert.ToBase64String(png); }
+            finally { Array.Clear(png, 0, png.Length); }
         }
-        catch (UnauthorizedAccessException)
-        {
-            Send(receiver, requestId, "denied", null, "没有读取所选照片的权限。");
-        }
-        catch (Exception)
-        {
-            Send(receiver, requestId, "error", null, "照片无法解码或超过编辑器限制，请选择 ≤32 MB、2400 万像素的 PNG/JPG。");
-        }
+        catch (Exception) { return null; }
         finally
         {
             if (original != null)

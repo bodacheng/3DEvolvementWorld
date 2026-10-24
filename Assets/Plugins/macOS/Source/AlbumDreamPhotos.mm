@@ -1,4 +1,4 @@
-// macOS 11+: explicit PhotoKit consent, then at most 12 random local thumbnails.
+// macOS 11+: explicit PhotoKit consent, then an explicitly selected album (up to 64 local thumbnails).
 #import <AppKit/AppKit.h>
 #import <Photos/Photos.h>
 #import <ImageIO/ImageIO.h>
@@ -63,12 +63,15 @@ static NSArray *ADSubjects(CGImageRef image)
     } @catch (NSException *exception) { return @[]; }
 }
 
-static void ADEmit(NSString *receiver, NSString *request, NSString *kind, NSString *image, NSString *message, NSArray *subjects = nil)
+static void ADEmit(NSString *receiver, NSString *request, NSString *kind, NSString *image, NSString *message, NSArray *subjects = nil, NSUInteger total = 0, NSUInteger selected = 0, NSUInteger processed = 0)
 {
     NSMutableDictionary *event = [@{@"requestId": request ?: @"", @"kind": kind} mutableCopy];
     if (image) event[@"image"] = image;
     if (subjects) event[@"subjects"] = subjects;
     if (message) event[@"message"] = message;
+    event[@"total"] = @(MIN(total, (NSUInteger)INT_MAX));
+    event[@"selected"] = @(selected);
+    event[@"processed"] = @(processed);
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (!json || !receiver.length) return;
     NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
@@ -116,12 +119,16 @@ static NSString *ADThumbnail(NSImage *image, NSArray **subjects = nil)
 @property(nonatomic) NSUInteger index;
 @property(nonatomic) NSUInteger token;
 @property(nonatomic) NSUInteger imported;
+@property(nonatomic) NSUInteger total;
+@property(nonatomic, strong) NSArray *collections;
+@property(nonatomic, strong) NSAlert *chooser;
 @property(nonatomic) NSUInteger processingToken;
 @property(nonatomic) int limit;
 @property(nonatomic) PHImageRequestID imageRequest;
 @property(nonatomic) BOOL finished;
 - (void)authorize;
-- (void)loadAssets;
+- (void)chooseAlbum;
+- (void)loadAssets:(PHAssetCollection *)collection;
 - (void)next;
 - (void)finish:(NSString *)kind message:(NSString *)message;
 @end
@@ -135,6 +142,9 @@ static ADMacImport *activeImport;
     if (self.imageRequest != PHInvalidImageRequestID) [[PHImageManager defaultManager] cancelImageRequest:self.imageRequest];
     self.imageRequest = PHInvalidImageRequestID;
     self.assets = nil;
+    if (self.chooser.window.sheetParent) [NSApp endSheet:self.chooser.window returnCode:NSAlertSecondButtonReturn];
+    self.chooser = nil;
+    self.collections = nil;
     ADEmit(self.receiver, self.request, kind, nil, message);
     if (activeImport == self) activeImport = nil;
 }
@@ -145,7 +155,7 @@ static ADMacImport *activeImport;
         return;
     }
     PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
-    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) { [self loadAssets]; return; }
+    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) { [self chooseAlbum]; return; }
     if (status != PHAuthorizationStatusNotDetermined) {
         [self finish:@"denied" message:@"Photos access is not allowed. You can change it in macOS Privacy & Security."];
         return;
@@ -155,33 +165,76 @@ static ADMacImport *activeImport;
         dispatch_async(dispatch_get_main_queue(), ^{
             ADMacImport *session = weakSelf;
             if (!session || session.finished) return;
-            if (authorized == PHAuthorizationStatusAuthorized || authorized == PHAuthorizationStatusLimited) [session loadAssets];
+            if (authorized == PHAuthorizationStatusAuthorized || authorized == PHAuthorizationStatusLimited) [session chooseAlbum];
             else [session finish:@"denied" message:@"Photos access was not granted."];
         });
     }];
 }
-- (void)loadAssets
+- (void)chooseAlbum
+{
+    if (self.finished) return;
+    PHFetchResult<PHAssetCollection *> *albums = [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum subtype:PHAssetCollectionSubtypeAny options:nil];
+    NSMutableArray *collections = [NSMutableArray new];
+    [albums enumerateObjectsUsingBlock:^(PHAssetCollection *album, NSUInteger index, BOOL *stop) { [collections addObject:album]; }];
+    [collections sortUsingComparator:^NSComparisonResult(PHAssetCollection *a, PHAssetCollection *b) {
+        return [(a.localizedTitle ?: @"") localizedStandardCompare:(b.localizedTitle ?: @"")];
+    }];
+    // The library is an explicit selectable source, never an automatic fallback.
+    [collections addObject:NSNull.null];
+    self.collections = collections;
+    NSPopUpButton *choices = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 30) pullsDown:NO];
+    for (NSUInteger index = 0; index < collections.count; index++) {
+        id collection = collections[index];
+        NSString *title = collection == NSNull.null ? @"已授权图库（全部可访问照片）" : (((PHAssetCollection *)collection).localizedTitle ?: @"未命名相册");
+        // Duplicate album names must remain distinct menu entries and indices.
+        [choices addItemWithTitle:[NSString stringWithFormat:@"%lu. %@", (unsigned long)index + 1, title]];
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"选择用于生成世界的相册";
+    alert.informativeText = @"仅合并你在这里选择的相册。至少需要 2 张本地可用照片；超过 64 张时均匀抽样。不会下载云端照片，也不会保存原图或相册名称。";
+    alert.accessoryView = choices;
+    [alert addButtonWithTitle:@"读取所选相册"];
+    [alert addButtonWithTitle:@"取消"];
+    NSWindow *window = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (!window) { [self finish:@"error" message:@"No active window can show the album chooser."]; return; }
+    self.chooser = alert;
+    __weak ADMacImport *weakSelf = self;
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        ADMacImport *session = weakSelf;
+        if (!session || session.finished) return;
+        session.chooser = nil;
+        if (response != NSAlertFirstButtonReturn) { [session finish:@"cancel" message:nil]; return; }
+        NSInteger index = choices.indexOfSelectedItem;
+        if (index < 0 || (NSUInteger)index >= session.collections.count) { [session finish:@"error" message:nil]; return; }
+        id selection = session.collections[index];
+        session.collections = nil;
+        [session loadAssets:selection == NSNull.null ? nil : selection];
+    }];
+}
+- (void)loadAssets:(PHAssetCollection *)collection
 {
     PHFetchOptions *options = [PHFetchOptions new];
     options.includeHiddenAssets = NO;
-    PHFetchResult<PHAsset *> *result = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:options];
+    options.predicate = [NSPredicate predicateWithFormat:@"mediaType == %d", PHAssetMediaTypeImage];
+    PHFetchResult<PHAsset *> *result = collection
+        ? [PHAsset fetchAssetsInAssetCollection:collection options:options]
+        : [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:options];
     NSUInteger count = result.count;
-    if (!count) { [self finish:@"error" message:@"No accessible photos were found."]; return; }
+    if (count < 2) { [self finish:@"error" message:@"The selected album needs at least two accessible photos."]; return; }
     NSUInteger limit = MIN((NSUInteger)self.limit, count);
-    NSMutableIndexSet *chosen = [NSMutableIndexSet new];
-    // Floyd sampling: exactly limit draws, no scan or copies of the full library.
-    for (NSUInteger i = count - limit; i < count; ++i) {
-        NSUInteger candidate = (NSUInteger)arc4random_uniform((uint32_t)MIN(i + 1, UINT32_MAX));
-        [chosen addIndex:[chosen containsIndex:candidate] ? i : candidate];
-    }
     NSMutableArray *assets = [NSMutableArray arrayWithCapacity:limit];
-    [chosen enumerateIndexesUsingBlock:^(NSUInteger index, BOOL *stop) { [assets addObject:[result objectAtIndex:index]]; }];
+    // Cover the entire chosen collection, rather than only its first images.
+    for (NSUInteger i = 0; i < limit; ++i)
+        [assets addObject:[result objectAtIndex:limit <= 1 ? 0 : (NSUInteger)((uint64_t)i * (count - 1) / (limit - 1))]];
     self.assets = assets;
+    self.total = count;
+    ADEmit(self.receiver, self.request, @"collection", nil, nil, nil, count, limit, 0);
     [self next];
 }
 - (void)next
 {
     if (self.finished) return;
+    ADEmit(self.receiver, self.request, @"progress", nil, nil, nil, self.total, self.assets.count, self.index);
     if (self.index >= self.assets.count) {
         [self finish:self.imported ? @"complete" : @"error" message:self.imported ? nil : @"No local thumbnails were available. Download photos in Photos and try again."];
         return;
@@ -240,7 +293,7 @@ extern "C" __attribute__((visibility("default"))) void AlbumDream_PickPhotos(con
         ADMacImport *session = [ADMacImport new];
         session.receiver = receiver;
         session.request = request;
-        session.limit = MAX(1, MIN(12, maxPhotos));
+        session.limit = MAX(2, MIN(64, maxPhotos));
         session.imageRequest = PHInvalidImageRequestID;
         activeImport = session;
         [session authorize];

@@ -25,6 +25,7 @@ public sealed class DreamBodyPlan
     public int version = 1;
     public DreamCreatureBodyKind kind;
     public int seed, generation, trials, accepted, rejected, sourceSignature;
+    public int detailLevel;
     public List<DreamBodyInstruction> instructions = new List<DreamBodyInstruction>();
     public int[] recentSignatures = new int[0];
 }
@@ -52,7 +53,7 @@ public static class DreamBodyPlanEvolution
         if (source == null) return null;
         var copy = new DreamBodyPlan { version = source.version, kind = source.kind, seed = source.seed,
             generation = source.generation, trials = source.trials, accepted = source.accepted, rejected = source.rejected,
-            sourceSignature = source.sourceSignature, instructions = new List<DreamBodyInstruction>() };
+            sourceSignature = source.sourceSignature, detailLevel = source.detailLevel, instructions = new List<DreamBodyInstruction>() };
         if (source.instructions != null) {
             // Preserve invalidity without allocating an attacker-controlled list when restoring a damaged archive.
             if (source.instructions.Count > MaximumDetails) { copy.version = -1; return copy; }
@@ -72,9 +73,12 @@ public static class DreamBodyPlanEvolution
         DreamBodyPlan candidate = Clone(plan);
         int change = random.Next(5);
         int index = random.Next(candidate.instructions.Count);
-        if (change == 0 && candidate.instructions.Count < MaximumDetails)
-            candidate.instructions.Add(NewInstruction(random, candidate.kind, random.Next(3) == 0 ? DreamBodyAnchor.Head : DreamBodyAnchor.Body));
-        else if (change == 1 && candidate.instructions.Count > 5) candidate.instructions.RemoveAt(index);
+        if (candidate.instructions.Count < MaximumDetails) {
+            int additions = Math.Min(2, MaximumDetails - candidate.instructions.Count);
+            for (int addition = 0; addition < additions; addition++)
+                candidate.instructions.Add(NewInstruction(random, candidate.kind, random.Next(3) == 0 ? DreamBodyAnchor.Head : DreamBodyAnchor.Body));
+        }
+        else if (change == 1) candidate.instructions[index] = NewInstruction(random, candidate.kind, candidate.instructions[index].anchor);
         else if (change == 2) {
             DreamBodyInstruction item = candidate.instructions[index];
             item.shape = (DreamBodyShape)random.Next(5); item.facets = random.Next(3, 9); item.taper = Range(random, .2f, .9f);
@@ -83,11 +87,12 @@ public static class DreamBodyPlanEvolution
             item.rotation += new Vector3(Range(random, -25f, 25f), Range(random, -35f, 35f), Range(random, -25f, 25f));
             item.size *= Range(random, .84f, 1.18f);
         } else candidate.instructions[index] = NewInstruction(random, candidate.kind, candidate.instructions[index].anchor);
+        candidate.detailLevel = Math.Max(plan.detailLevel, Math.Min(3, (plan.generation + 1) / 3));
         int signature = Signature(candidate);
         if (!IsValid(candidate) || signature == Signature(plan) || Array.IndexOf(plan.recentSignatures ?? new int[0], signature) >= 0) {
             plan.rejected = Increment(plan.rejected); return false;
         }
-        plan.instructions = candidate.instructions;
+        plan.instructions = candidate.instructions; plan.detailLevel = candidate.detailLevel;
         plan.generation = Increment(plan.generation); plan.accepted = Increment(plan.accepted);
         var history = new List<int>(plan.recentSignatures ?? new int[0]);
         if (history.Count >= MaximumDetails) history.RemoveAt(0);
@@ -99,7 +104,7 @@ public static class DreamBodyPlanEvolution
     {
         if (plan == null || plan.version != 1 || (int)plan.kind < 0 || (int)plan.kind > 2 ||
             plan.instructions == null || plan.instructions.Count < 1 || plan.instructions.Count > MaximumDetails ||
-            plan.generation < 0 || plan.trials < 0 || plan.accepted < 0 || plan.rejected < 0 ||
+            plan.detailLevel < 0 || plan.detailLevel > 3 || plan.generation < 0 || plan.trials < 0 || plan.accepted < 0 || plan.rejected < 0 ||
             plan.recentSignatures == null || plan.recentSignatures.Length > MaximumDetails) return false;
         foreach (DreamBodyInstruction item in plan.instructions) {
             if (item == null || (int)item.anchor < 0 || (int)item.anchor > 1 || (int)item.shape < 0 || (int)item.shape > 4 ||
@@ -107,7 +112,7 @@ public static class DreamBodyPlanEvolution
                 !Finite(item.position) || !Finite(item.rotation) || !Finite(item.size) ||
                 item.size.x < .004f || item.size.y < .004f || item.size.z < .004f ||
                 item.size.x > .16f || item.size.y > .16f || item.size.z > .16f || item.rotation.sqrMagnitude > 2000000f) return false;
-            List<Vector3> vertices = InstructionVertices(item);
+            List<Vector3> vertices = InstructionVertices(item, 3);
             foreach (Vector3 vertex in vertices) {
                 if (item.anchor == DreamBodyAnchor.Head) {
                     // Includes every possible head rotation and the live head's maximum scale of 1.1.
@@ -124,6 +129,7 @@ public static class DreamBodyPlanEvolution
         unchecked {
             int hash = 216613626;
             hash = hash * 16777619 ^ (int)plan.kind;
+            hash = hash * 16777619 ^ plan.detailLevel;
             int count = Math.Min(MaximumDetails, plan.instructions.Count);
             hash = hash * 16777619 ^ plan.instructions.Count;
             for (int i = 0; i < count; i++) {
@@ -145,7 +151,7 @@ public static class DreamBodyPlanEvolution
         var vertices = new List<Vector3>(); var uv = new List<Vector2>();
         foreach (DreamBodyInstruction item in plan.instructions) {
             if (item.anchor != anchor) continue;
-            List<Vector3> shape = InstructionVertices(item);
+            List<Vector3> shape = InstructionVertices(item, plan.detailLevel);
             foreach (Vector3 point in shape) {
                 vertices.Add(point);
                 // Coherent local triplanar-style unwrap: every new surface samples the generated material.
@@ -178,7 +184,7 @@ public static class DreamBodyPlanEvolution
         // Small shrink-to-fit steps are used only during creation; malformed saved plans are rejected, never silently repaired live.
         for (int pass = 0; pass < 8; pass++) {
             bool safe = true;
-            foreach (Vector3 point in InstructionVertices(item))
+            foreach (Vector3 point in InstructionVertices(item, 3))
                 if (anchor == DreamBodyAnchor.Head ? point.magnitude > MaximumHeadRadius : new Vector2(point.x, point.z).magnitude > MaximumBodyRadius || point.y < -.14f || point.y > .19f) { safe = false; break; }
             if (safe) break;
             item.position *= .93f; item.size *= .93f;
@@ -190,8 +196,10 @@ public static class DreamBodyPlanEvolution
         anchor = item.anchor, shape = item.shape, position = item.position, rotation = item.rotation, size = item.size, facets = item.facets, taper = item.taper
     };
 
-    private static List<Vector3> InstructionVertices(DreamBodyInstruction item)
+    private static List<Vector3> InstructionVertices(DreamBodyInstruction item, int detailLevel = 0)
     {
+        // Increasing tessellation refines the generated silhouette within the same collision envelope.
+        if (detailLevel > 0) { item = CloneInstruction(item); item.facets += detailLevel * 2; }
         var points = new List<Vector3>();
         switch (item.shape) {
             case DreamBodyShape.Nodule:

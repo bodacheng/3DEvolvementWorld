@@ -328,52 +328,6 @@ public sealed partial class EvolvingVoxelGame
         creatureLineageTimer = 0f;
     }
 
-    private void DrawCreatureReferencePanel()
-    {
-        Rect panelRect = new Rect(Screen.width - 284f, 356f, 268f, 292f);
-        Rect previewRect = new Rect(panelRect.x + 12f, panelRect.y + 76f, panelRect.width - 24f, 124f);
-        GUIStyle wrapStyle = compactWrapStyle ?? bodyStyle;
-
-        GUI.color = new Color(0f, 0f, 0f, 0.45f);
-        GUI.Box(panelRect, GUIContent.none);
-        GUI.color = Color.white;
-
-        int humanoidCount = CountMonstersByBodyClass(true);
-        int quadrupedCount = CountMonstersByBodyClass(false);
-        int flyingCount = CountFlyingMonsters();
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 10f, panelRect.width - 24f, 22f), "怪物参考图", titleStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 34f, 210f, 20f), $"状态 {creatureReferenceSyncState}   数量 {monsters.Count}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 52f, 210f, 18f), $"人形 {humanoidCount}   四足 {quadrupedCount}   飞行 {flyingCount}", wrapStyle);
-
-        Rect refreshButtonRect = new Rect(panelRect.x + panelRect.width - 96f, panelRect.y + 28f, 84f, 24f);
-        GUI.enabled = !creatureReferenceFetchInProgress;
-        if (GUI.Button(refreshButtonRect, creatureReferenceFetchInProgress ? "同步中" : "刷新"))
-        {
-            BeginCreatureReferenceRefresh(true);
-        }
-
-        GUI.enabled = true;
-
-        if (creatureReferencePreviewTexture != null)
-        {
-            GUI.DrawTexture(previewRect, creatureReferencePreviewTexture, ScaleMode.ScaleAndCrop, true);
-        }
-        else
-        {
-            GUI.Box(previewRect, "等待怪物参考图");
-        }
-
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 206f, panelRect.width - 24f, 18f), $"主题 {activeCreatureReferenceLabel}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 224f, panelRect.width - 24f, 30f), activeCreatureReferenceTitle, wrapStyle);
-
-        string displayQuery = string.IsNullOrWhiteSpace(activeCreatureReferenceQuery)
-            ? "等待自动选择关键词"
-            : activeCreatureReferenceQuery.Replace(" filetype:bitmap", string.Empty);
-        string sourceState = string.IsNullOrWhiteSpace(activeCreatureReferenceUrl) ? "等待新图" : "Wikimedia Commons";
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 252f, panelRect.width - 24f, 18f), $"关键词 {displayQuery}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 270f, panelRect.width - 24f, 18f), $"来源 {sourceState}", wrapStyle);
-    }
-
     private void ReleaseCreatureResources()
     {
         if (creatureReferencePreviewTexture != null)

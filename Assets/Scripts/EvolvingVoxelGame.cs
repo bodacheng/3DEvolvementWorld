@@ -160,7 +160,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public float Phase;
     }
 
-    private const int SaveVersion = 14;
+    private const int SaveVersion = 16;
     private const int WorldRadius = 24;
     private const int MaxWorldRadius = 86;
     private const int WaterLevel = 8;
@@ -205,9 +205,6 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
     private Camera playerCamera;
     private Light sun;
     private Material wispMaterial;
-    private GUIStyle titleStyle;
-    private GUIStyle bodyStyle;
-    private GUIStyle compactWrapStyle;
     private System.Random random;
     private string savePath;
     private float noiseOffsetX;
@@ -383,6 +380,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         noiseOffsetZ = random.Next(-10_000, 10_000);
 
         Application.targetFrameRate = 120;
+        EnsureWorldUI();
     }
 
     private IEnumerator Start()
@@ -454,6 +452,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private void OnDisable()
     {
+        if (uiCanvas != null) uiCanvas.gameObject.SetActive(false);
         ClearAlbumDreamSelection();
         PersistStateIfNeeded(true);
     }
@@ -490,81 +489,8 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         ReleaseOpenAssetResources();
         ReleasePrecisionRendering();
         ResetBackroomsRuntimeState();
+        ReleaseWorldUI();
         if (ownsContent) WorldAssets.Release();
-    }
-
-    private void OnGUI()
-    {
-        if (!IsContentReady)
-        {
-            GUI.Box(new Rect(24f, 24f, Mathf.Min(640f, Screen.width - 48f), 88f),
-                WorldAssets.Error == null ? "正在加载本地资源…" : "本地资源加载失败，请重新启动应用。");
-            return;
-        }
-        EnsureGuiStyles();
-
-        if (sessionState != WorldSessionState.InWorld)
-        {
-            DrawStartupMenu();
-            return;
-        }
-
-        float controlsY = IsBackroomsWorld ? 316f : 270f;
-        Rect panelRect = new Rect(16f, 16f, 640f, IsBackroomsWorld ? 340f : 294f);
-        GUI.color = new Color(0f, 0f, 0f, 0.45f);
-        GUI.Box(panelRect, GUIContent.none);
-        GUI.color = Color.white;
-
-        GUI.Label(new Rect(30f, 28f, 580f, 28f), IsAlbumDreamWorld ? "相册梦境 · 熟悉的陌生之地" : (IsBackroomsWorld ? "后室 · 无尽房间" : "持续演化世界"), titleStyle);
-        GUI.Label(new Rect(30f, 58f, 610f, 22f), IsBackroomsWorld
-            ? "WASD 移动  鼠标环视  Shift 冲刺  R 安全复位  Esc 释放鼠标"
-            : "WASD 移动  Shift 冲刺  Space 升空  R 复位  N 重建  Esc 释放鼠标", bodyStyle);
-        GUI.Label(new Rect(30f, 80f, 580f, 22f), $"关键词 {CurrentWorldKeyword}", bodyStyle);
-        GUI.Label(new Rect(30f, 102f, 580f, 22f), $"主题摘要 {CurrentWorldSummary}", bodyStyle);
-        GUI.Label(new Rect(30f, 124f, 610f, 22f), IsBackroomsWorld ? BackroomsStatus : $"世界年龄 {worldAge:0.0}s   演化阶段 {evolutionStage}   世界半径 {CurrentWorldRadius}", bodyStyle);
-        GUI.Label(new Rect(30f, 146f, 580f, 22f), IsBackroomsWorld ? $"第一人称探索 · 室内生物 {DreamCreatureCount} · 邻近房间随行加载" : $"建筑数量 {BuildingCount}   怪物数量 {MonsterCount}   单位尺寸 {BlockSize:0.00}", bodyStyle);
-        GUI.Label(new Rect(30f, 168f, 610f, 22f), IsBackroomsWorld ? $"探索时间 {worldAge:0.0}s   自动保存 {(saveDirty ? "等待中" : "已同步")}" : $"近区静默半径 {PlayerQuietRadius}   活动平坦区 {TraversalReserveRadius}   密度压力 {SceneryDensityPressure:0.00}   自动保存 {(saveDirty ? "等待中" : "已同步")}", bodyStyle);
-        GUI.Label(new Rect(30f, 190f, 610f, 22f), IsBackroomsWorld ? "运行中创造皮肤、身体结构与房间陈设；通路保持稳定。" : $"丰富度 {RichnessScore}", bodyStyle);
-        GUI.Label(new Rect(30f, 216f, 610f, 40f), IsBackroomsWorld ? DreamCreatureStatus : EvolutionSummary, compactWrapStyle);
-        if (IsBackroomsWorld) GUI.Label(new Rect(30f, 262f, 610f, 42f), DreamSceneCreationStatus, compactWrapStyle);
-        bool paused = IsBackroomsWorld ? DreamCreatureEvolutionPaused && DreamSceneCreationPaused : AdaptiveEvolutionPaused;
-        if (GUI.Button(new Rect(30f, controlsY, 130f, 26f), paused ? "恢复规则进化" : "暂停规则进化"))
-        {
-            if (IsBackroomsWorld) { DreamCreatureEvolutionPaused = !paused; DreamSceneCreationPaused = !paused; }
-            else AdaptiveEvolutionPaused = !paused;
-            MarkDirty();
-        }
-        if (GUI.Button(new Rect(172f, controlsY, 130f, 26f), "回退上一版规则"))
-        {
-            bool restored = IsBackroomsWorld ? RollbackDreamCreatureEvolution() | RollbackDreamSceneCreation() : RollbackAdaptiveEvolution();
-            if (restored && IsBackroomsWorld) { DreamCreatureEvolutionPaused = true; DreamSceneCreationPaused = true; }
-            SetStatus(restored ? "已回退可恢复的内容配方，并暂停自动进化。" : "尚无可安全回退的版本，请离开生物附近后重试。", 5f);
-        }
-        GUI.enabled = true;
-        if (GUI.Button(new Rect(314f, controlsY, 130f, 26f), "保存并选择世界"))
-        {
-            ReturnToWorldMenu();
-            return;
-        }
-        if (IsAlbumDreamWorld && GUI.Button(new Rect(456f, controlsY, 176f, 26f), "删除梦境及照片线索"))
-        {
-            ForgetAlbumDreamData();
-            return;
-        }
-
-        if (statusMessageTimer > 0f)
-        {
-            GUI.Label(new Rect(16f, Screen.height - 54f, Screen.width - 32f, 28f), statusMessage, titleStyle);
-        }
-
-        DrawResetControlButton();
-        DrawWorldRebuildButton();
-        if (!IsBackroomsWorld)
-        {
-            DrawReferencePhotoPanel();
-            DrawCreatureReferencePanel();
-            DrawOpenAssetReferencePanel();
-        }
     }
 
     private void EnsureWorldRoot()
@@ -1334,33 +1260,6 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
     {
         statusMessage = message;
         statusMessageTimer = duration;
-    }
-
-    private void EnsureGuiStyles()
-    {
-        if (titleStyle != null)
-        {
-            return;
-        }
-
-        titleStyle = new GUIStyle(GUI.skin.label)
-        {
-            fontSize = 18,
-            fontStyle = FontStyle.Bold
-        };
-        titleStyle.normal.textColor = Color.white;
-
-        bodyStyle = new GUIStyle(GUI.skin.label)
-        {
-            fontSize = 14
-        };
-        bodyStyle.normal.textColor = Color.white;
-
-        compactWrapStyle = new GUIStyle(bodyStyle)
-        {
-            fontSize = 12,
-            wordWrap = true
-        };
     }
 
     public Material GetSharedMaterial(VoxelBlockType type)

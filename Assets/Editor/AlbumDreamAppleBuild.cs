@@ -20,7 +20,7 @@ public sealed class AlbumDreamAppleBuild : IPreprocessBuildWithReport
     const string MacSource = "Assets/Plugins/macOS/Source/AlbumDreamPhotos.mm";
     const string MacBundle = "Assets/Plugins/macOS/AlbumDreamPhotos.bundle";
     const string PhotosEntitlement = "com.apple.security.personal-information.photos-library";
-    const string Usage = "仅在你点击导入后，在本机随机抽取至多 12 张可访问照片的缩略图，用颜色、构图及本地识别的人物/动物轮廓生成世界与生物；不会修改、上传照片或识别人物身份。";
+    const string Usage = "仅在你选择一个相册或明确选择已授权图库后，在本机合并其中至多 64 张照片的缩略图；较大相册均匀抽样。用颜色、构图和粗略人物/动物轮廓生成世界与生物，不修改、上传照片或识别身份。";
     public int callbackOrder => -100;
 
     public void OnPreprocessBuild(BuildReport report)
@@ -71,11 +71,15 @@ public sealed class AlbumDreamAppleBuild : IPreprocessBuildWithReport
             string frameworkTarget = project.GetUnityFrameworkTargetGuid();
             // AlbumDreamPhotoPicker contains @try/@catch around UIKit dispatch.
             project.SetBuildProperty(frameworkTarget, "GCC_ENABLE_OBJC_EXCEPTIONS", "YES");
-            project.AddFrameworkToProject(frameworkTarget, "PhotosUI.framework", false);
+            project.AddFrameworkToProject(frameworkTarget, "Photos.framework", false);
             project.AddFrameworkToProject(frameworkTarget, "ImageIO.framework", false);
             project.AddFrameworkToProject(frameworkTarget, "Vision.framework", false);
             project.WriteToFile(projectPath);
-            // PHPicker deliberately needs no blanket photo-library permission.
+            string plistPath = Path.Combine(path, "Info.plist");
+            var plist = new PlistDocument();
+            plist.ReadFromFile(plistPath);
+            plist.root.SetString("NSPhotoLibraryUsageDescription", Usage);
+            plist.WriteToFile(plistPath);
         }
 #endif
         if (target != BuildTarget.StandaloneOSX) return;

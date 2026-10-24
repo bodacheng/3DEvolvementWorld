@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 public enum DreamCreatureBodyKind { Human, Quadruped, Bird }
-public enum DreamMonsterBehavior { Explore, Pause, Listen, Inspect, Approach, Retreat, Avoid }
+public enum DreamMonsterBehavior { Explore, Pause, Listen, Inspect, Approach, Retreat, Avoid, Observe, Forage, Stalk, Circle, Display }
 
 [Serializable]
 public sealed class DreamCreatureMorphology
@@ -63,6 +63,12 @@ public sealed class DreamMotionGenome
     public float speed = .22f;
     public float footLift = .025f;
     public float holdSeconds = 4f;
+    // Action-local motor synapses. Zero preserves legacy motor responses/signatures.
+    // These are explored as part of the actual executed action, so its measured
+    // contextual outcome determines whether the motor variant is retained/reused.
+    public Vector4 neuralGain;
+    public Vector4 sensoryGain;
+    public Vector4 motorBias;
     public DreamMotionPose[] sequence;
 }
 
@@ -79,6 +85,8 @@ public sealed class DreamMotionLibrary
     public float caution = .5f;
     public int actionsPerformed;
     public int[] performedSignatures = new int[0];
+    public DreamNeuralGenome brain;
+    public DreamLearningState learning;
 }
 
 public struct DreamMotionSample
@@ -96,7 +104,7 @@ public static class DreamMotionEvolution
 
     public static DreamMotionLibrary CreateDefault(int seed)
     {
-        var library = new DreamMotionLibrary();
+        var library = new DreamMotionLibrary { brain = DreamNeuralEvolution.Create(seed), learning = DreamExperienceLearning.Create() };
         for (int i = 0; i < 7; i++)
         {
             float amplitude = i == 2 ? 18f : i == 3 ? 12f : 7f;
@@ -124,8 +132,13 @@ public static class DreamMotionEvolution
             nextId = Mathf.Clamp(source.nextId, 7, int.MaxValue - 1),
             curiosity = Finite(source.curiosity) ? Mathf.Clamp(source.curiosity, .15f, .85f) : .5f,
             caution = Finite(source.caution) ? Mathf.Clamp(source.caution, .15f, .85f) : .5f,
-            actionsPerformed = Mathf.Clamp(source.actionsPerformed, 0, int.MaxValue - 1)
+            actionsPerformed = Mathf.Clamp(source.actionsPerformed, 0, int.MaxValue - 1),
+            brain = DreamNeuralEvolution.Clone(source.brain) ?? DreamNeuralEvolution.Create(source.brain != null ? source.brain.seed : 0),
+            // Older saves have no learning field. They receive empty bounded memory;
+            // valid experience, including held-out transitions, is otherwise cloned intact.
+            learning = DreamExperienceLearning.Clone(source.learning)
         };
+        result.brain.experienceCount = result.learning.transitions;
         if (source.actions != null)
             foreach (DreamMotionGenome action in source.actions)
                 if (result.actions.Count < MaximumActions && IsValid(action)) result.actions.Add(CloneAction(action));
@@ -155,7 +168,9 @@ public static class DreamMotionEvolution
     {
         var copy = new DreamMotionGenome { id = action.id, generation = action.generation, behavior = action.behavior,
             cadence = action.cadence, stride = action.stride, speed = action.speed,
-            footLift = action.footLift, holdSeconds = action.holdSeconds, sequence = new DreamMotionPose[action.sequence.Length] };
+            footLift = action.footLift, holdSeconds = action.holdSeconds,
+            neuralGain = action.neuralGain, sensoryGain = action.sensoryGain, motorBias = action.motorBias,
+            sequence = new DreamMotionPose[action.sequence.Length] };
         for (int i = 0; i < copy.sequence.Length; i++) {
             DreamMotionPose p = action.sequence[i];
             copy.sequence[i] = new DreamMotionPose { duration = p.duration, headYaw = p.headYaw, headPitch = p.headPitch,
@@ -167,19 +182,37 @@ public static class DreamMotionEvolution
     public static bool TryEvolve(DreamMotionLibrary library, int seed)
     {
         if (library == null || library.actions == null || library.actions.Count == 0 || library.actions.Count > MaximumActions) return false;
+        library.brain = library.brain ?? DreamNeuralEvolution.Create(seed);
+        if (library.learning == null) library.learning = DreamExperienceLearning.Create();
+        else if (library.learning.version < DreamExperienceLearning.CurrentVersion) library.learning = DreamExperienceLearning.Clone(library.learning);
+        DreamNeuralEvolution.TryEvolve(library.brain, seed, library.learning);
         library.trials = Increment(library.trials);
         var random = new System.Random(unchecked(seed ^ library.trials * 7919));
         DreamMotionGenome parent = library.actions[random.Next(library.actions.Count)];
+        // Mutate proven motion more often, without excluding untested alternatives.
+        if (random.NextDouble() < .7) {
+            for (int i = 0; i < library.actions.Count; i++)
+                if (DreamExperienceLearning.RetentionScore(library.learning, library.actions[i]) >
+                    DreamExperienceLearning.RetentionScore(library.learning, parent)) parent = library.actions[i];
+        }
         if (!IsValid(parent)) { library.rejected = Increment(library.rejected); return false; }
         DreamMotionGenome child = CloneAction(parent);
         child.id = library.nextId;
         child.generation = Math.Min(1000000, child.generation + 1);
-        child.behavior = (DreamMonsterBehavior)random.Next(7);
+        int behaviorCount = DreamNeuralEvolution.AvailableBehaviors(library.brain);
+        if (random.NextDouble() < .2) child.behavior = (DreamMonsterBehavior)random.Next(behaviorCount);
+        // New behavioral skills gain an executable movement sequence, not just an enum/HUD count.
+        for (int behavior = 7; behavior < behaviorCount; behavior++)
+            if (!library.actions.Exists(a => (int)a.behavior == behavior)) { child.behavior = (DreamMonsterBehavior)behavior; break; }
         child.cadence += Signed(random) * .16f;
         child.stride += Signed(random) * .018f;
         child.speed += Signed(random) * .045f;
         child.footLift += Signed(random) * .009f;
         child.holdSeconds += Signed(random) * .8f;
+        int motorChannel = random.Next(DreamNeuralEvolution.MotorCount);
+        child.neuralGain[motorChannel] = Mathf.Clamp(child.neuralGain[motorChannel] + Signed(random) * .5f, -.8f, .8f);
+        child.sensoryGain[motorChannel] = Mathf.Clamp(child.sensoryGain[motorChannel] + Signed(random) * .6f, -.8f, .8f);
+        child.motorBias[motorChannel] = Mathf.Clamp(child.motorBias[motorChannel] + Signed(random) * .35f, -.5f, .5f);
         if (child.sequence.Length < 5 && random.NextDouble() < .36) {
             var sequence = new DreamMotionPose[child.sequence.Length + 1];
             Array.Copy(child.sequence, sequence, child.sequence.Length);
@@ -197,30 +230,62 @@ public static class DreamMotionEvolution
         int signature = Signature(child);
         if (!IsValid(child) || library.actions.Exists(a => Signature(a) == signature)) { library.rejected = Increment(library.rejected); return false; }
         if (library.actions.Count == MaximumActions) {
-            // Keep each original behavior as a fallback; replace only an evolved action.
+            // Keep each original behavior and each proven contextual champion. A trial
+            // variant can displace an unproven/weak variant, never an established winner.
             var replaceable = new List<int>();
             for (int i = 0; i < library.actions.Count; i++) {
                 DreamMonsterBehavior behavior = library.actions[i].behavior;
-                if (library.actions[i].generation > 0 && library.actions.FindAll(a => a.behavior == behavior).Count > 1) replaceable.Add(i);
+                if (library.actions[i].generation > 0 && library.actions.FindAll(a => a.behavior == behavior).Count > 1 &&
+                    !IsContextChampion(library, library.actions[i])) replaceable.Add(i);
             }
             if (replaceable.Count == 0) { library.rejected = Increment(library.rejected); return false; }
-            library.actions.RemoveAt(replaceable[random.Next(replaceable.Count)]);
+            int worst = replaceable[0];
+            foreach (int index in replaceable)
+                if (DreamExperienceLearning.RetentionScore(library.learning, library.actions[index]) <
+                    DreamExperienceLearning.RetentionScore(library.learning, library.actions[worst])) worst = index;
+            library.actions.RemoveAt(worst);
         }
         library.actions.Add(child);
         library.nextId = library.nextId == int.MaxValue - 1 ? 7 : library.nextId + 1;
         library.accepted = Increment(library.accepted);
-        library.curiosity = Mathf.Clamp(library.curiosity + Signed(random) * .06f, .15f, .85f);
-        library.caution = Mathf.Clamp(library.caution + Signed(random) * .06f, .15f, .85f);
         return true;
     }
+
+    private static bool IsContextChampion(DreamMotionLibrary library, DreamMotionGenome action)
+    {
+        DreamMotionOutcome outcome = DreamExperienceLearning.FindOutcome(library.learning, Signature(action));
+        if (outcome == null) return false;
+        for (int state = 0; state < DreamExperienceLearning.StateCount; state++) {
+            if (outcome.stateVisits[state] < 3 || outcome.stateRewards[state] <= 0f) continue;
+            // Legacy positive evidence with an expired replay window remains worth
+            // keeping, but cannot be fairly ranked until its duration is observed again.
+            if (outcome.stateRateVisits[state] == 0) return true;
+            float mean = DreamExperienceLearning.MotionContextRate(outcome, state); bool best = mean > 0f;
+            foreach (DreamMotionGenome other in library.actions) {
+                if (other == action || other.behavior != action.behavior) continue;
+                DreamMotionOutcome comparison = DreamExperienceLearning.FindOutcome(library.learning, Signature(other));
+                if (comparison != null && comparison.stateVisits[state] >= 3 &&
+                    DreamExperienceLearning.MotionContextRate(comparison, state) > mean + .001f) { best = false; break; }
+            }
+            if (best) return true;
+        }
+        return false;
+    }
+
+    public static bool IsMovingBehavior(DreamMonsterBehavior behavior) => behavior == DreamMonsterBehavior.Explore ||
+        behavior == DreamMonsterBehavior.Approach || behavior == DreamMonsterBehavior.Retreat || behavior == DreamMonsterBehavior.Avoid ||
+        behavior == DreamMonsterBehavior.Forage || behavior == DreamMonsterBehavior.Stalk || behavior == DreamMonsterBehavior.Circle;
 
     public static bool IsValid(DreamMotionGenome action)
     {
         if (action == null || action.sequence == null || action.sequence.Length < 2 || action.sequence.Length > 5 ||
-            (int)action.behavior < 0 || (int)action.behavior > 6 || action.generation < 0 ||
+            (int)action.behavior < 0 || (int)action.behavior >= DreamNeuralEvolution.BehaviorCount || action.generation < 0 ||
             !Range(action.cadence, .55f, 1.6f) || !Range(action.stride, .055f, .14f) ||
             !Range(action.speed, .10f, MaximumSpeed) || action.speed > action.stride * action.cadence * 2.35f ||
             !Range(action.footLift, .012f, .05f) || !Range(action.holdSeconds, 2f, 12f)) return false;
+        for (int motor = 0; motor < DreamNeuralEvolution.MotorCount; motor++)
+            if (!Range(action.neuralGain[motor], -.8f, .8f) || !Range(action.sensoryGain[motor], -.8f, .8f) ||
+                !Range(action.motorBias[motor], -.5f, .5f)) return false;
         float energy = 0f, total = 0f;
         for (int i = 0; i < action.sequence.Length; i++) {
             DreamMotionPose p = action.sequence[i], next = action.sequence[(i + 1) % action.sequence.Length];
@@ -259,6 +324,16 @@ public static class DreamMotionEvolution
             armSweep = Mathf.Lerp(a.armSweep, b.armSweep, blend), crouch = Mathf.Lerp(a.crouch, b.crouch, blend) };
     }
 
+    public static float MotorResponse(DreamMotionGenome action, DreamNeuralGenome brain, DreamNeuralSenses senses, int channel)
+    {
+        float neural = DreamNeuralEvolution.Motor(brain, channel);
+        if (action == null) return neural;
+        float sensory = channel == 0 ? senses.bearing : channel == 1 ? senses.playerApproach :
+            channel == 2 ? Mathf.Clamp01(senses.stuck) : senses.hasWaypoint ? 1f : -1f;
+        return Mathf.Clamp(neural * (1f + action.neuralGain[channel]) +
+            Mathf.Clamp(sensory, -1f, 1f) * action.sensoryGain[channel] + action.motorBias[channel], -1f, 1f);
+    }
+
     public static int Signature(DreamMotionGenome action)
     {
         if (action == null || action.sequence == null) return 0;
@@ -267,6 +342,8 @@ public static class DreamMotionEvolution
             hash = hash * 31 + Mathf.RoundToInt(action.cadence * 100);
             hash = hash * 31 + Mathf.RoundToInt(action.speed * 1000);
             hash = hash * 31 + Mathf.RoundToInt(action.stride * 1000);
+            hash = hash * 31 + Mathf.RoundToInt(action.footLift * 10000);
+            hash = hash * 31 + Mathf.RoundToInt(action.holdSeconds * 1000);
             foreach (DreamMotionPose p in action.sequence) {
                 if (p == null) return 0;
                 hash = hash * 31 + Mathf.RoundToInt(p.duration * 100);
@@ -276,6 +353,13 @@ public static class DreamMotionEvolution
                 hash = hash * 31 + Mathf.RoundToInt(p.armSweep * 10);
                 hash = hash * 31 + Mathf.RoundToInt(p.crouch * 1000);
             }
+            // Existing saved experience stays attached to unchanged legacy actions.
+            if (action.neuralGain != Vector4.zero || action.sensoryGain != Vector4.zero || action.motorBias != Vector4.zero)
+                for (int motor = 0; motor < DreamNeuralEvolution.MotorCount; motor++) {
+                    hash = hash * 31 + Mathf.RoundToInt(action.neuralGain[motor] * 10000);
+                    hash = hash * 31 + Mathf.RoundToInt(action.sensoryGain[motor] * 10000);
+                    hash = hash * 31 + Mathf.RoundToInt(action.motorBias[motor] * 10000);
+                }
             return hash;
         }
     }

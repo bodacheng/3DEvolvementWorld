@@ -8,7 +8,8 @@ public sealed partial class EvolvingVoxelGame
     [Serializable]
     private sealed class BackroomsPersistentData
     {
-        public int version = 1;
+        public int version = 2;
+        public int layoutVersion = BackroomsTopology.CurrentLayoutVersion;
         public long originChunkX;
         public long originChunkZ;
         public float localX;
@@ -27,6 +28,7 @@ public sealed partial class EvolvingVoxelGame
 
     private const float BackroomsRoomSize = 2.55f;
     private const float BackroomsCeilingHeight = 1.45f;
+    private const float BackroomsMaximumCeilingHeight = BackroomsCeilingHeight * 1.62f;
     private const float BackroomsWallThickness = 0.08f;
     private const float BackroomsDoorWidth = 0.82f;
     private const float BackroomsDoorHeight = 1.10f;
@@ -48,6 +50,7 @@ public sealed partial class EvolvingVoxelGame
     private long backroomsLastRoomZ;
     private long backroomsRoomTransitions;
     private bool backroomsInitialized;
+    private int backroomsLayoutVersion = BackroomsTopology.CurrentLayoutVersion;
     private bool backroomsRenderSettingsCaptured;
     private AmbientMode backroomsPreviousAmbientMode;
     private Color backroomsPreviousAmbientLight;
@@ -69,7 +72,7 @@ public sealed partial class EvolvingVoxelGame
         ResetBackroomsRuntimeState();
         backroomsOrigin = new BackroomsTopology.Key(0, 0);
         EnsureBackroomsResources();
-        BackroomsTopology.Chunk entryLayout = BackroomsTopology.Generate(worldSeed, backroomsOrigin);
+        BackroomsTopology.Chunk entryLayout = BackroomsTopology.Generate(worldSeed, backroomsOrigin, backroomsLayoutVersion);
         float entryYaw = 0f;
         for (int direction = 0; direction < 4; direction++)
         {
@@ -95,8 +98,9 @@ public sealed partial class EvolvingVoxelGame
         RebaseBackroomsOriginIfNeeded();
         BackroomsTopology.Key playerChunk = GetBackroomsPlayerChunk();
         ReconcileBackroomsChunks(playerChunk, false);
-        long roomX = backroomsOrigin.X * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(playerRoot.position.x / BackroomsRoomSize);
-        long roomZ = backroomsOrigin.Z * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(playerRoot.position.z / BackroomsRoomSize);
+        BackroomsTopology.Key currentRoom = GetBackroomsArchitecturalRoom(playerRoot.position);
+        long roomX = currentRoom.X;
+        long roomZ = currentRoom.Z;
         if (roomX != backroomsLastRoomX || roomZ != backroomsLastRoomZ)
         {
             backroomsRoomTransitions++;
@@ -105,7 +109,7 @@ public sealed partial class EvolvingVoxelGame
             MarkDirty();
         }
 
-        if (playerRoot.position.y < -0.5f || playerRoot.position.y > BackroomsCeilingHeight + 0.1f)
+        if (playerRoot.position.y < -0.5f || playerRoot.position.y > BackroomsMaximumCeilingHeight + 0.1f)
             PositionPlayerAtBackroomsSpawn();
         UpdateBackroomsLocalLights();
         TickDreamCreatures(Time.deltaTime);
@@ -132,6 +136,7 @@ public sealed partial class EvolvingVoxelGame
         Vector3 position = playerRoot != null ? playerRoot.position : Vector3.zero;
         return new BackroomsPersistentData
         {
+            layoutVersion = backroomsLayoutVersion,
             originChunkX = backroomsOrigin.X,
             originChunkZ = backroomsOrigin.Z,
             localX = position.x,
@@ -144,7 +149,9 @@ public sealed partial class EvolvingVoxelGame
 
     private void RestoreBackroomsState(BackroomsPersistentData data)
     {
-        if (data == null || data.version != 1 || !IsFiniteBackroomsPosition(data))
+        if (data == null || (data.version != 1 && data.version != 2) ||
+            (data.version == 2 && (data.layoutVersion < 1 || data.layoutVersion > BackroomsTopology.CurrentLayoutVersion)) ||
+            !IsFiniteBackroomsPosition(data))
         {
             InitializeBackroomsWorld();
             return;
@@ -159,6 +166,8 @@ public sealed partial class EvolvingVoxelGame
             InitializeBackroomsWorld();
             return;
         }
+        // Existing saves keep their original architecture and exact player position.
+        backroomsLayoutVersion = data.version == 1 ? 1 : data.layoutVersion;
         backroomsOrigin = new BackroomsTopology.Key(data.originChunkX, data.originChunkZ);
         backroomsRoomTransitions = Math.Max(0, data.roomTransitions);
         EnsureBackroomsResources();
@@ -188,8 +197,39 @@ public sealed partial class EvolvingVoxelGame
     private void RememberBackroomsPlayerRoom()
     {
         Vector3 position = playerRoot != null ? playerRoot.position : Vector3.zero;
-        backroomsLastRoomX = backroomsOrigin.X * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(position.x / BackroomsRoomSize);
-        backroomsLastRoomZ = backroomsOrigin.Z * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(position.z / BackroomsRoomSize);
+        BackroomsTopology.Key room = GetBackroomsArchitecturalRoom(position);
+        backroomsLastRoomX = room.X;
+        backroomsLastRoomZ = room.Z;
+    }
+
+    private BackroomsTopology.Key GetBackroomsArchitecturalRoom(Vector3 position)
+    {
+        long gx = backroomsOrigin.X * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(position.x / BackroomsRoomSize);
+        long gz = backroomsOrigin.Z * BackroomsTopology.RoomsPerChunk + Mathf.FloorToInt(position.z / BackroomsRoomSize);
+        var address = new BackroomsTopology.Key(BackroomsTopology.FloorDiv(gx, BackroomsTopology.RoomsPerChunk),
+            BackroomsTopology.FloorDiv(gz, BackroomsTopology.RoomsPerChunk));
+        if (!backroomsChunks.TryGetValue(address, out BackroomsChunkRuntime chunk)) return new BackroomsTopology.Key(gx, gz);
+        int x = (int)(gx - address.X * BackroomsTopology.RoomsPerChunk);
+        int z = (int)(gz - address.Z * BackroomsTopology.RoomsPerChunk);
+        // In a recessed section, the physical boundary differs from the navigation
+        // sector border. Resolve that side before reporting a room transition.
+        Vector3 local = position - chunk.Root.position;
+        float cellX = local.x / BackroomsRoomSize - x;
+        float cellZ = local.z / BackroomsRoomSize - z;
+        float shoulder = BackroomsTopology.WallShoulderFraction;
+        if (cellZ >= shoulder && cellZ <= 1f - shoulder)
+        {
+            if (x > 0 && cellX < chunk.Layout.WallOffset(x, z, BackroomsTopology.West)) x--;
+            else if (x + 1 < BackroomsTopology.RoomsPerChunk && cellX > 1f + chunk.Layout.WallOffset(x, z, BackroomsTopology.East)) x++;
+        }
+        if (cellX >= shoulder && cellX <= 1f - shoulder)
+        {
+            if (z > 0 && cellZ < chunk.Layout.WallOffset(x, z, BackroomsTopology.South)) z--;
+            else if (z + 1 < BackroomsTopology.RoomsPerChunk && cellZ > 1f + chunk.Layout.WallOffset(x, z, BackroomsTopology.North)) z++;
+        }
+        int id = chunk.Layout.RoomIds[z * BackroomsTopology.RoomsPerChunk + x];
+        return new BackroomsTopology.Key(address.X * BackroomsTopology.RoomsPerChunk + id % BackroomsTopology.RoomsPerChunk,
+            address.Z * BackroomsTopology.RoomsPerChunk + id / BackroomsTopology.RoomsPerChunk);
     }
 
     private void RebaseBackroomsOriginIfNeeded()
@@ -260,7 +300,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void BuildBackroomsChunk(BackroomsTopology.Key address)
     {
-        BackroomsTopology.Chunk layout = BackroomsTopology.Generate(worldSeed, address);
+        BackroomsTopology.Chunk layout = BackroomsTopology.Generate(worldSeed, address, backroomsLayoutVersion);
         Transform root = new GameObject("Backrooms " + address).transform;
         root.SetParent(backroomsRoot, false);
         root.localPosition = new Vector3((float)(address.X - backroomsOrigin.X) * BackroomsChunkExtent, 0f,
@@ -268,15 +308,22 @@ public sealed partial class EvolvingVoxelGame
         BackroomsMeshBuilder mesh = new BackroomsMeshBuilder(root, backroomsMaterials.Count);
         float halfExtent = BackroomsChunkExtent * 0.5f;
         mesh.Box(new Vector3(halfExtent, -0.06f, halfExtent), new Vector3(BackroomsChunkExtent, 0.12f, BackroomsChunkExtent), 1, true);
-        mesh.Box(new Vector3(halfExtent, BackroomsCeilingHeight + 0.04f, halfExtent), new Vector3(BackroomsChunkExtent, 0.08f, BackroomsChunkExtent), 2, true);
+        if (backroomsLayoutVersion == 1)
+            mesh.Box(new Vector3(halfExtent, BackroomsCeilingHeight + 0.04f, halfExtent), new Vector3(BackroomsChunkExtent, 0.08f, BackroomsChunkExtent), 2, true);
         for (int z = 0; z < BackroomsTopology.RoomsPerChunk; z++)
         for (int x = 0; x < BackroomsTopology.RoomsPerChunk; x++)
         {
+            if (backroomsLayoutVersion >= 2)
+            {
+                float ceiling = BackroomsRoomCeiling(layout, x, z);
+                mesh.Box(new Vector3((x + 0.5f) * BackroomsRoomSize, ceiling + 0.04f, (z + 0.5f) * BackroomsRoomSize),
+                    new Vector3(BackroomsRoomSize, 0.08f, BackroomsRoomSize), 2, true);
+            }
             AddBackroomsWall(mesh, layout, x, z, BackroomsTopology.North);
             AddBackroomsWall(mesh, layout, x, z, BackroomsTopology.East);
             if (z == 0) AddBackroomsWall(mesh, layout, x, z, BackroomsTopology.South);
             if (x == 0) AddBackroomsWall(mesh, layout, x, z, BackroomsTopology.West);
-            AddBackroomsRoomDetails(mesh, address, x, z);
+            AddBackroomsRoomDetails(mesh, layout, x, z);
         }
         Mesh completed = mesh.Finish();
         root.gameObject.AddComponent<MeshFilter>().sharedMesh = completed;
@@ -287,30 +334,50 @@ public sealed partial class EvolvingVoxelGame
         backroomsChunks[address] = new BackroomsChunkRuntime { Layout = layout, Root = root, Mesh = completed };
     }
 
+    private static float BackroomsRoomCeiling(BackroomsTopology.Chunk layout, int x, int z) =>
+        BackroomsCeilingHeight * layout.CeilingRatios[z * BackroomsTopology.RoomsPerChunk + x];
+
     private void AddBackroomsWall(BackroomsMeshBuilder mesh, BackroomsTopology.Chunk layout, int x, int z, int direction)
     {
+        if (layout.IsMerged(x, z, direction)) return;
         bool vertical = direction == BackroomsTopology.East || direction == BackroomsTopology.West;
-        bool boundary = (direction == BackroomsTopology.East && x == BackroomsTopology.RoomsPerChunk - 1) ||
-            (direction == BackroomsTopology.North && z == BackroomsTopology.RoomsPerChunk - 1) ||
-            direction == BackroomsTopology.South || direction == BackroomsTopology.West;
+        int nx = x + BackroomsTopology.DeltaX[direction], nz = z + BackroomsTopology.DeltaZ[direction];
+        bool boundary = nx < 0 || nz < 0 || nx >= BackroomsTopology.RoomsPerChunk || nz >= BackroomsTopology.RoomsPerChunk;
+        float height = BackroomsRoomCeiling(layout, x, z);
+        if (!boundary) height = Mathf.Max(height, BackroomsRoomCeiling(layout, nx, nz));
         Vector3 center = new Vector3((x + 0.5f) * BackroomsRoomSize, 0f, (z + 0.5f) * BackroomsRoomSize);
         Vector3 normal = new Vector3(BackroomsTopology.DeltaX[direction], 0f, BackroomsTopology.DeltaZ[direction]);
         center += normal * (BackroomsRoomSize * 0.5f);
         float thickness = boundary ? BackroomsWallThickness * 0.5f : BackroomsWallThickness;
-        // At shared boundaries each chunk owns exactly its inner half-wall. No z-fighting,
-        // missing walls during unloading, or disagreement over the opening width.
+        // At shared boundaries each chunk owns exactly its inner half-wall.
         if (boundary) center -= normal * (thickness * 0.5f);
+        float offset = layout.WallOffset(x, z, direction) * BackroomsRoomSize;
+        Vector3 along = vertical ? Vector3.forward : Vector3.right;
+        Vector3 positiveNormal = vertical ? Vector3.right : Vector3.forward;
+        float middleLength = BackroomsRoomSize;
+        if (Mathf.Abs(offset) > 0.001f)
+        {
+            float shoulder = BackroomsRoomSize * BackroomsTopology.WallShoulderFraction;
+            middleLength -= shoulder * 2f;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                AddBackroomsWallSegment(mesh, center + along * (side * (BackroomsRoomSize - shoulder) * 0.5f),
+                    shoulder, height, 0f, thickness, vertical);
+                AddBackroomsWallSegment(mesh, center + along * (side * middleLength * 0.5f) + positiveNormal * (offset * 0.5f),
+                    Mathf.Abs(offset) + thickness, height, 0f, thickness, !vertical);
+            }
+            center += positiveNormal * offset;
+        }
         if (!layout.IsOpen(x, z, direction))
         {
-            AddBackroomsWallSegment(mesh, center, BackroomsRoomSize, BackroomsCeilingHeight, 0f, thickness, vertical);
+            AddBackroomsWallSegment(mesh, center, middleLength, height, 0f, thickness, vertical);
             return;
         }
-        float sideLength = (BackroomsRoomSize - BackroomsDoorWidth) * 0.5f;
-        Vector3 along = vertical ? Vector3.forward : Vector3.right;
+        float sideLength = (middleLength - BackroomsDoorWidth) * 0.5f;
         float sideOffset = (BackroomsDoorWidth + sideLength) * 0.5f;
-        AddBackroomsWallSegment(mesh, center - along * sideOffset, sideLength, BackroomsCeilingHeight, 0f, thickness, vertical);
-        AddBackroomsWallSegment(mesh, center + along * sideOffset, sideLength, BackroomsCeilingHeight, 0f, thickness, vertical);
-        AddBackroomsWallSegment(mesh, center, BackroomsDoorWidth, BackroomsCeilingHeight - BackroomsDoorHeight, BackroomsDoorHeight, thickness, vertical);
+        AddBackroomsWallSegment(mesh, center - along * sideOffset, sideLength, height, 0f, thickness, vertical);
+        AddBackroomsWallSegment(mesh, center + along * sideOffset, sideLength, height, 0f, thickness, vertical);
+        AddBackroomsWallSegment(mesh, center, BackroomsDoorWidth, height - BackroomsDoorHeight, BackroomsDoorHeight, thickness, vertical);
     }
 
     private void AddBackroomsWallSegment(BackroomsMeshBuilder mesh, Vector3 center, float length, float height, float bottom, float thickness, bool vertical)
@@ -322,33 +389,35 @@ public sealed partial class EvolvingVoxelGame
         mesh.Box(center + Vector3.up * 0.0225f, trimSize, 3, false);
     }
 
-    private void AddBackroomsRoomDetails(BackroomsMeshBuilder mesh, BackroomsTopology.Key address, int x, int z)
+    private void AddBackroomsRoomDetails(BackroomsMeshBuilder mesh, BackroomsTopology.Chunk layout, int x, int z)
     {
+        BackroomsTopology.Key address = layout.Address;
+        float ceiling = BackroomsRoomCeiling(layout, x, z);
         long globalX = address.X * BackroomsTopology.RoomsPerChunk + x;
         long globalZ = address.Z * BackroomsTopology.RoomsPerChunk + z;
         ulong variation = BackroomsTopology.Hash(worldSeed, globalX, globalZ, 231);
         Vector3 center = new Vector3((x + 0.5f) * BackroomsRoomSize, 0f, (z + 0.5f) * BackroomsRoomSize);
         bool rotate = (variation & 1) != 0;
         Vector3 lampSize = rotate ? new Vector3(0.24f, 0.025f, 0.76f) : new Vector3(0.76f, 0.025f, 0.24f);
-        mesh.Box(center + Vector3.up * (BackroomsCeilingHeight - 0.025f), lampSize + new Vector3(0.035f, 0.02f, 0.035f), 3, false);
-        mesh.Box(center + Vector3.up * (BackroomsCeilingHeight - 0.051f), lampSize, variation % 11 == 0 ? 5 : 4, false);
+        mesh.Box(center + Vector3.up * (ceiling - 0.025f), lampSize + new Vector3(0.035f, 0.02f, 0.035f), 3, false);
+        mesh.Box(center + Vector3.up * (ceiling - 0.051f), lampSize, variation % 11 == 0 ? 5 : 4, false);
 
         // Fine ceiling joints and wall-adjacent details never invade the central
         // door-to-door cross, preserving an 0.82 m passage through every room.
         for (int i = 1; i < 4; i++)
         {
             float offset = -BackroomsRoomSize * 0.5f + i * BackroomsRoomSize * 0.25f;
-            mesh.Box(center + new Vector3(offset, BackroomsCeilingHeight - 0.006f, 0f), new Vector3(0.009f, 0.012f, BackroomsRoomSize), 3, false);
-            mesh.Box(center + new Vector3(0f, BackroomsCeilingHeight - 0.006f, offset), new Vector3(BackroomsRoomSize, 0.012f, 0.009f), 3, false);
+            mesh.Box(center + new Vector3(offset, ceiling - 0.006f, 0f), new Vector3(0.009f, 0.012f, BackroomsRoomSize), 3, false);
+            mesh.Box(center + new Vector3(0f, ceiling - 0.006f, offset), new Vector3(BackroomsRoomSize, 0.012f, 0.009f), 3, false);
         }
         if (variation % 4 == 0)
         {
             float side = (variation & 4) == 0 ? -0.87f : 0.87f;
-            mesh.Box(center + new Vector3(side, BackroomsCeilingHeight * 0.5f, -0.87f), new Vector3(0.18f, BackroomsCeilingHeight, 0.18f), 0, true);
+            mesh.Box(center + new Vector3(side, ceiling * 0.5f, -0.87f), new Vector3(0.18f, ceiling, 0.18f), 0, true);
         }
         if (variation % 3 == 0)
         {
-            Vector3 vent = center + new Vector3(0.83f, BackroomsCeilingHeight - 0.012f, 0.83f);
+            Vector3 vent = center + new Vector3(0.83f, ceiling - 0.012f, 0.83f);
             mesh.Box(vent, new Vector3(0.29f, 0.014f, 0.21f), 5, false);
             for (int i = -2; i <= 2; i++)
                 mesh.Box(vent + new Vector3(i * 0.046f, -0.009f, 0f), new Vector3(0.012f, 0.008f, 0.19f), 3, false);
@@ -461,13 +530,24 @@ public sealed partial class EvolvingVoxelGame
         int roomX = Mathf.Clamp(Mathf.FloorToInt(relative.x / BackroomsRoomSize), 0, BackroomsTopology.RoomsPerChunk - 1);
         int roomZ = Mathf.Clamp(Mathf.FloorToInt(relative.z / BackroomsRoomSize), 0, BackroomsTopology.RoomsPerChunk - 1);
         Vector3 roomCenter = chunk.Root.position + new Vector3((roomX + 0.5f) * BackroomsRoomSize,
-            BackroomsCeilingHeight - 0.14f, (roomZ + 0.5f) * BackroomsRoomSize);
+            BackroomsRoomCeiling(chunk.Layout, roomX, roomZ) - 0.14f, (roomZ + 0.5f) * BackroomsRoomSize);
         for (int i = 0; i < backroomsLights.Count; i++)
         {
             Light light = backroomsLights[i];
             light.enabled = i == 0 || chunk.Layout.IsOpen(roomX, roomZ, i - 1);
-            light.transform.position = roomCenter + (i == 0 ? Vector3.zero :
-                new Vector3(BackroomsTopology.DeltaX[i - 1], 0f, BackroomsTopology.DeltaZ[i - 1]) * BackroomsRoomSize);
+            Vector3 lightPosition = roomCenter;
+            if (i > 0)
+            {
+                int direction = i - 1;
+                int nx = roomX + BackroomsTopology.DeltaX[direction], nz = roomZ + BackroomsTopology.DeltaZ[direction];
+                lightPosition += new Vector3(BackroomsTopology.DeltaX[direction], 0f, BackroomsTopology.DeltaZ[direction]) * BackroomsRoomSize;
+                int n = BackroomsTopology.RoomsPerChunk;
+                var neighborAddress = new BackroomsTopology.Key(chunk.Layout.Address.X + BackroomsTopology.FloorDiv(nx, n),
+                    chunk.Layout.Address.Z + BackroomsTopology.FloorDiv(nz, n));
+                if (backroomsChunks.TryGetValue(neighborAddress, out BackroomsChunkRuntime neighbor))
+                    lightPosition.y = BackroomsRoomCeiling(neighbor.Layout, (nx + n) % n, (nz + n) % n) - 0.14f;
+            }
+            light.transform.position = lightPosition;
             // Slow, small ballast drift avoids rapid flashing while keeping an unsettled tone.
             light.intensity = 0.62f + Mathf.Sin(worldAge * 0.63f + i * 1.79f) * 0.035f;
         }
@@ -531,6 +611,7 @@ public sealed partial class EvolvingVoxelGame
         if (backroomsHum != null) Destroy(backroomsHum);
         backroomsHum = null;
         backroomsInitialized = false;
+        backroomsLayoutVersion = BackroomsTopology.CurrentLayoutVersion;
         backroomsOrigin = new BackroomsTopology.Key(0, 0);
         backroomsLastPlayerChunk = new BackroomsTopology.Key(0, 0);
         backroomsRoomTransitions = 0;

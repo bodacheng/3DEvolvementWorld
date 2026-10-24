@@ -21,6 +21,12 @@ MonoBehaviour:
     m_SerializedLabels:
     - local
     FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 44a7bf70d73e74f13bd417b60c4309bc
+    m_Address: DreamRoomUI
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - local
+    FlaggedDuringContentUpdateRestriction: 0
   - m_GUID: a47fbe30076d4112a93e16ce176abeac
     m_Address: WorldLitEmissive
     m_ReadOnly: 0

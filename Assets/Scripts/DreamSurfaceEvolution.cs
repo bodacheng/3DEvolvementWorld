@@ -90,7 +90,7 @@ public static class DreamSurfaceEvolution
         return clone;
     }
 
-    // Candidate programs can insert, remove, exchange, or reorder operations.
+    // Candidate programs grow detail layers, then exchange or reorder operations at the budget.
     // A changed integer ID alone never counts as new content: accepted programs
     // must produce visibly different pixels while passing the image budget.
     public static bool TryEvolve(DreamSurfaceGenome genome, int seed)
@@ -102,17 +102,18 @@ public static class DreamSurfaceEvolution
         {
             genome.trials = Increment(genome.trials);
             var candidate = Clone(genome);
+            candidate.generation = Increment(genome.generation);
             MutateProgram(candidate, random);
             int signature = Signature(candidate);
             bool duplicate = signature == Signature(genome) || Array.IndexOf(genome.recentSignatures, signature) >= 0;
             Color32[] pixels = duplicate ? null : Render(candidate, 32);
-            if (duplicate || !HasUsefulDetail(pixels) || PixelDifference(priorPixels, pixels) < 0.018f)
+            if (duplicate || !HasUsefulDetail(pixels) || PixelDifference(priorPixels, pixels) < 0.035f)
             {
                 genome.rejected = Increment(genome.rejected);
                 continue;
             }
             genome.instructions = candidate.instructions;
-            genome.generation = Increment(genome.generation);
+            genome.generation = candidate.generation;
             genome.accepted = Increment(genome.accepted);
             int length = Math.Min(MaximumHistory, genome.recentSignatures.Length + 1);
             var history = new int[length];
@@ -132,6 +133,8 @@ public static class DreamSurfaceEvolution
         return Render(genome, size);
     }
 
+    public static int TextureSize(DreamSurfaceGenome genome) => genome != null && genome.generation >= 4 ? MaximumTextureSize : 128;
+
     public static Texture2D CreateTexture(DreamSurfaceGenome genome, int size = 128)
     {
         size = Mathf.Clamp(size, 16, MaximumTextureSize);
@@ -150,7 +153,7 @@ public static class DreamSurfaceEvolution
         unchecked
         {
             int hash = 15162863;
-            hash = Mix(hash, genome.seed); hash = Mix(hash, genome.sourceSignature);
+            hash = Mix(hash, genome.seed); hash = Mix(hash, genome.sourceSignature); hash = Mix(hash, TextureSize(genome));
             hash = HashColor(hash, genome.bodyColor); hash = HashColor(hash, genome.accentColor);
             foreach (var color in genome.palette) hash = HashColor(hash, color);
             for (int i = 0; i < 64; i++) { hash = Mix(hash, genome.spatialLuma[i]); hash = Mix(hash, genome.spatialPalette[i]); }
@@ -187,10 +190,10 @@ public static class DreamSurfaceEvolution
     {
         int index = random.Next(genome.instructions.Count);
         int operation = random.Next(5);
-        if (operation == 0 && genome.instructions.Count < MaximumInstructions)
+        if (genome.instructions.Count < MaximumInstructions)
             genome.instructions.Insert(index, RandomInstruction(random, (DreamSurfaceMotif)random.Next(6)));
-        else if (operation == 1 && genome.instructions.Count > 2)
-            genome.instructions.RemoveAt(index);
+        else if (operation == 1)
+            genome.instructions[index] = RandomInstruction(random, (DreamSurfaceMotif)random.Next(6));
         else if (operation == 2)
             genome.instructions[index] = RandomInstruction(random, (DreamSurfaceMotif)random.Next(6));
         else if (operation == 3)

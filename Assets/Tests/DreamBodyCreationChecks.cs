@@ -15,13 +15,18 @@ public static class DreamBodyCreationChecks
             DreamBodyPlan plan = DreamBodyPlanEvolution.Create((DreamCreatureBodyKind)kind, SyntheticProfile(), 817 + kind);
             Require(DreamBodyPlanEvolution.IsValid(plan), "initial structural recipe escaped its envelope");
             var counts = new HashSet<int>();
+            int previousDetails = plan.instructions.Count, previousLevel = plan.detailLevel;
             for (int generation = 0; generation < 300; generation++) {
                 DreamBodyPlanEvolution.TryEvolve(plan, 11317 + generation * 23);
                 Require(DreamBodyPlanEvolution.IsValid(plan), "unsafe structural mutation accepted");
                 Require(plan.instructions.Count <= 24 && plan.recentSignatures.Length <= 24, "structural budget grew without bound");
+                Require(plan.instructions.Count >= previousDetails && plan.detailLevel >= previousLevel, "appearance detail regressed during refinement");
+                previousDetails = plan.instructions.Count; previousLevel = plan.detailLevel;
                 signatures.Add(DreamBodyPlanEvolution.Signature(plan)); counts.Add(plan.instructions.Count);
                 foreach (DreamBodyInstruction item in plan.instructions) shapes.Add(item.shape);
+                if (plan.generation >= 9) Require(plan.detailLevel == 3, "fine geometry still waits longer than nine accepted generations");
             }
+            Require(plan.instructions.Count == DreamBodyPlanEvolution.MaximumDetails && plan.detailLevel == 3, "appearance did not reach its finer bounded mesh tier");
             accepted += plan.accepted; rejected += plan.rejected;
             Require(counts.Count > 3, "structural search only recoloured a fixed number of parts");
             DreamBodyPlan copy = DreamBodyPlanEvolution.Clone(plan);
@@ -85,6 +90,8 @@ public static class DreamBodyCreationChecks
                 Require(activeMeshes >= 1 && activeMeshes <= 2, "old generated mesh renderers remained active after replacement");
             }
             Require(changedVertices && agent.SurfaceTexture != priorTexture, "creation changed counters but no visible geometry/material");
+            for (int frame = 0; frame < 30; frame++) agent.Tick(.02f, origin, false, origin + Vector3.right * 8f, false);
+            Require(agent.EvolutionPulse > .9f, "accepted morphology has no readable transition pulse");
             DreamCreatureMorphology invalid = agent.CaptureMorphology(); invalid.bodyPlan.instructions[0].position = Vector3.one * 5f;
             int oldSignature = agent.BodyPlanSignature;
             Require(!agent.ApplyEvolution(invalid, motion) && agent.BodyPlanSignature == oldSignature, "unsafe structure proposal altered live body");
@@ -95,6 +102,7 @@ public static class DreamBodyCreationChecks
                 agent.Tick(.02f, waypoint, true, origin + Vector3.right * 8f, false);
                 if (frame % 30 == 0) CheckEnvelope(agent);
             }
+            Require(agent.EvolutionPulse == 0f, "evolution pulse did not settle after its bounded transition");
             RecordGeneratedResources(agent, true);
             GameObject.DestroyImmediate(go); GameObject.DestroyImmediate(floor);
         }

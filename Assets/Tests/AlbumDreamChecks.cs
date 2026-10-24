@@ -58,13 +58,44 @@ public sealed partial class EvolvingVoxelGame
         int rejected = 0;
         try { AlbumDreamAnalysis.Analyze(null); } catch (ArgumentException) { rejected++; }
         try { AlbumDreamAnalysis.Analyze(new AlbumDreamPhotoPixels[0]); } catch (ArgumentException) { rejected++; }
-        try { AlbumDreamAnalysis.Analyze(new AlbumDreamPhotoPixels[13]); } catch (ArgumentException) { rejected++; }
+        try { AlbumDreamAnalysis.Analyze(new AlbumDreamPhotoPixels[AlbumDreamAnalysis.MaximumPhotos + 1]); } catch (ArgumentException) { rejected++; }
         try { AlbumDreamAnalysis.Analyze(new[] { new AlbumDreamPhotoPixels(new Color32[2], 2, 2) }); } catch (ArgumentException) { rejected++; }
         RequireGeneration(rejected == 4, "album analyzer input validation");
-        AlbumDreamPhotoPixels[] maximum = new AlbumDreamPhotoPixels[12];
+        AlbumDreamPhotoPixels[] maximum = new AlbumDreamPhotoPixels[AlbumDreamAnalysis.MaximumPhotos];
         for (int i = 0; i < maximum.Length; i++) maximum[i] = red;
-        RequireGeneration(AlbumDreamAnalysis.Analyze(maximum).sourcePhotoCount == 12, "maximum photo selection rejected");
+        RequireGeneration(AlbumDreamAnalysis.Analyze(maximum).sourcePhotoCount == AlbumDreamAnalysis.MaximumPhotos, "maximum photo selection rejected");
+        AlbumDreamProfile singleColourAlbum = AlbumDreamAnalysis.Analyze(maximum);
+        maximum[maximum.Length - 1] = blue;
+        AlbumDreamProfile latePhotoAlbum = AlbumDreamAnalysis.Analyze(maximum);
+        RequireGeneration(singleColourAlbum.signature != latePhotoAlbum.signature &&
+            singleColourAlbum.meanLuminance != latePhotoAlbum.meanLuminance,
+            "photos beyond the old 12-photo limit did not contribute to the combined world recipe");
+        RequireGeneration(AlbumDreamAnalysis.Sanitize(latePhotoAlbum).sourcePhotoCount == maximum.Length,
+            "large album recipe cannot survive persistence validation");
+        ValidateEditorAlbumSelection();
         Debug.Log("ALBUM_CHECK: synthetic palette/statistics, order invariance, transparency, sanitization, limits and recipe roundtrip passed.");
+    }
+
+    private static void ValidateEditorAlbumSelection()
+    {
+        string directory = Path.Combine(Application.temporaryCachePath, "AlbumCollectionChecks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            for (int i = 0; i < 70; i++) File.WriteAllBytes(Path.Combine(directory, $"photo-{i:D3}.JPG"), Array.Empty<byte>());
+            File.WriteAllText(Path.Combine(directory, "not-an-image.txt"), "synthetic file");
+            Directory.CreateDirectory(Path.Combine(directory, "other-album"));
+            File.WriteAllBytes(Path.Combine(directory, "other-album", "excluded.png"), Array.Empty<byte>());
+            string[] selected = AlbumPhotoImportBridge.SelectEditorAlbumPaths(directory, 64, out int total);
+            RequireGeneration(total == 70 && selected.Length == 64 &&
+                Path.GetFileName(selected[0]) == "photo-000.JPG" && Path.GetFileName(selected[63]) == "photo-069.JPG",
+                "album folder must sample across its complete image collection without reading adjacent albums");
+            for (int i = 1; i < selected.Length; i++)
+                RequireGeneration(string.CompareOrdinal(selected[i - 1], selected[i]) < 0, "album folder sampling duplicated an image");
+            string[] again = AlbumPhotoImportBridge.SelectEditorAlbumPaths(directory, 64, out _);
+            RequireGeneration(string.Join("|", selected) == string.Join("|", again), "same album folder sampling is unstable");
+        }
+        finally { Directory.Delete(directory, true); }
     }
 
     private static string AlbumCheckPng(AlbumDreamPhotoPixels source)
@@ -79,9 +110,10 @@ public sealed partial class EvolvingVoxelGame
         finally { Destroy(texture); }
     }
 
-    private void AlbumCheckEvent(string request, string kind, string image = null, AlbumDreamSubject[] subjects = null)
+    private void AlbumCheckEvent(string request, string kind, string image = null, AlbumDreamSubject[] subjects = null,
+        int total = 0, int selected = 0, int processed = 0)
     {
-        OnAlbumPhotoEvent(JsonUtility.ToJson(new AlbumPhotoEvent { requestId = request, kind = kind, image = image, subjects = subjects }));
+        OnAlbumPhotoEvent(JsonUtility.ToJson(new AlbumPhotoEvent { requestId = request, kind = kind, image = image, subjects = subjects, total = total, selected = selected, processed = processed }));
     }
 
     private static bool AlbumCheckPixelsCleared(Color32[] pixels)
@@ -168,14 +200,29 @@ public sealed partial class EvolvingVoxelGame
             CurrentWorldKeyword == worldBeforeFailures && !File.Exists(savePath), "empty completion generated recipe or changed world");
         ClearAlbumDreamSelection();
 
+        albumImportRequest = "single-synthetic-request";
+        albumDreamImportState = AlbumDreamImportState.Importing;
+        AlbumCheckEvent(albumImportRequest, "photo", redPng);
+        Color32[] singlePixels = albumPhotoSamples[0].pixels;
+        AlbumCheckEvent(albumImportRequest, "complete");
+        RequireGeneration(pendingAlbumDream == null && albumDreamImportState == AlbumDreamImportState.Consent &&
+            AlbumCheckPixelsCleared(singlePixels), "one photograph incorrectly completed a collection import");
+        ClearAlbumDreamSelection();
+
         albumImportRequest = "capped-synthetic-request";
         albumDreamImportState = AlbumDreamImportState.Importing;
-        for (int i = 0; i < 13; i++) AlbumCheckEvent(albumImportRequest, "photo", i == 12 ? bluePng : redPng);
-        RequireGeneration(albumPhotoSamples.Count == 12, "native callback import exceeded 12-photo cap");
+        AlbumCheckEvent(albumImportRequest, "collection", total: 120, selected: MaxAlbumPhotos);
+        AlbumCheckEvent(albumImportRequest, "progress", total: 120, selected: MaxAlbumPhotos, processed: 20);
+        RequireGeneration(albumTotalPhotos == 120 && albumSelectedPhotos == MaxAlbumPhotos && albumProcessedPhotos == 20 &&
+            albumImportDeadline > Time.realtimeSinceStartup + 50f, "album progress or active-work timeout was not updated");
+        AlbumCheckEvent("wrong-request", "progress", total: 1, selected: 1, processed: 1);
+        RequireGeneration(albumTotalPhotos == 120 && albumProcessedPhotos == 20, "foreign progress changed the active collection");
+        for (int i = 0; i <= MaxAlbumPhotos; i++) AlbumCheckEvent(albumImportRequest, "photo", i == MaxAlbumPhotos ? bluePng : redPng);
+        RequireGeneration(albumPhotoSamples.Count == MaxAlbumPhotos, "native callback import exceeded the album cap");
         AlbumCheckEvent(albumImportRequest, "complete");
-        RequireGeneration(pendingAlbumDream != null && pendingAlbumDream.sourcePhotoCount == 12 &&
+        RequireGeneration(pendingAlbumDream != null && pendingAlbumDream.sourcePhotoCount == MaxAlbumPhotos &&
             pendingAlbumDream.paletteR[0] == 1f && pendingAlbumDream.paletteB[0] == 0f && albumPhotoSamples.Count == 0,
-            "13th callback influenced capped dream recipe");
+            "overflow callback influenced capped dream recipe");
         ClearAlbumDreamSelection();
 
         albumImportRequest = "disabled-synthetic-request";
@@ -198,6 +245,7 @@ public sealed partial class EvolvingVoxelGame
             new AlbumDreamSubject { kind = "quadruped", confidence = .87f, bodyAspect = 1.7f, limbRatio = .6f, proportionsMeasured = true }
         });
         Color32[] completedPixels = albumPhotoSamples[0].pixels;
+        AlbumCheckEvent(albumImportRequest, "photo", redPng);
         AlbumCheckEvent("wrong-request", "complete");
         RequireGeneration(albumDreamImportState == AlbumDreamImportState.Importing, "wrong request completed current import");
         AlbumCheckEvent(albumImportRequest, "complete");
@@ -243,7 +291,7 @@ public sealed partial class EvolvingVoxelGame
         playerMover.SetInputEnabled(false);
         RefreshSavedWorldSnapshot();
         RequireGeneration(hasSavedWorldSnapshot && savedWorldIsAlbumDream, "menu does not recognize saved album dream");
-        Debug.Log("ALBUM_CHECK: bounded PNG decoding, consent state, request isolation, denied/error/cancel/timeout, empty completion, 12-photo cap, OnDisable and late callbacks, memory release, fixed-seed visual differences, collision count, local-only flags and dream save/load passed.");
+        Debug.Log("ALBUM_CHECK: bounded PNG decoding, consent state, request isolation, denied/error/cancel/timeout, empty completion, 64-photo collection cap, collection progress, one-photo rejection, OnDisable and late callbacks, memory release, fixed-seed visual differences, collision count, local-only flags and dream save/load passed.");
     }
 
     public void PrepareAlbumDreamValidationView()

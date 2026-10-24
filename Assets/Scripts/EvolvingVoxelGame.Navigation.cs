@@ -39,24 +39,6 @@ public sealed partial class EvolvingVoxelGame
         SetStatus("角色已复位到附近安全位置。", 4f);
     }
 
-    private void DrawResetControlButton()
-    {
-        Rect buttonRect = new Rect(Screen.width - 172f, 16f, 156f, 32f);
-        if (GUI.Button(buttonRect, "角色复位 [R]"))
-        {
-            ResetPlayerToSafeGround();
-        }
-    }
-
-    private void DrawWorldRebuildButton()
-    {
-        Rect buttonRect = new Rect(Screen.width - 336f, 16f, 152f, 32f);
-        if (GUI.Button(buttonRect, "重建世界 [N]"))
-        {
-            RebuildWorldFromScratch();
-        }
-    }
-
     private Vector2Int FindNearestWalkableColumn(Vector3 worldPosition, int searchRadius)
     {
         Vector2Int origin = new Vector2Int(

@@ -1,6 +1,10 @@
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
+[DefaultExecutionOrder(-100)]
 public sealed class VoxelPlayerController : MonoBehaviour
 {
     private const float WalkSpeed = 4.8f;
@@ -35,10 +39,24 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private float turnVelocity;
     private bool inputEnabled = true;
     private bool isInitialized;
+    private DreamMobileControls mobileControls;
     private Vector2 mobileMoveInput;
     private Vector2 mobileLookInput;
+    private bool mouseGestureOwnedByUI;
+    private static readonly List<RaycastResult> uiRaycastResults = new List<RaycastResult>();
+    private static PointerEventData uiPointerData;
+    private static EventSystem uiPointerEventSystem;
     private float WorldScale => world != null ? world.WorldUnitScale : 1f;
     public float ViewYaw => cameraYaw;
+
+    public void SetMobileControls(DreamMobileControls controls)
+    {
+        if (mobileControls == controls) return;
+        mobileControls?.ResetInput();
+        mobileControls = controls;
+        mobileControls?.ResetInput();
+        mobileMoveInput = mobileLookInput = Vector2.zero;
+    }
 
     public void Initialize(EvolvingVoxelGame owningWorld, Camera cameraComponent, CharacterController controller)
     {
@@ -54,7 +72,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
     public void SetInputEnabled(bool shouldEnable)
     {
         inputEnabled = shouldEnable;
-        LockCursor(shouldEnable);
+        mobileMoveInput = Vector2.zero;
+        mobileLookInput = Vector2.zero;
+        mobileControls?.ResetInput();
+        LockCursor(shouldEnable && !mouseGestureOwnedByUI && !IsTextInputFocused());
         if (shouldEnable)
         {
             cameraYaw = transform.eulerAngles.y;
@@ -64,6 +85,23 @@ public sealed class VoxelPlayerController : MonoBehaviour
         }
     }
 
+    private void Update()
+    {
+        if (!isInitialized) return;
+        if (Application.isMobilePlatform) { mouseGestureOwnedByUI = false; return; }
+        // Capture ownership before EventSystem can hide a panel in response to this press.
+        Mouse mouse = Mouse.current;
+        if (mouse == null || !mouse.leftButton.isPressed)
+        {
+            mouseGestureOwnedByUI = false;
+        }
+        else if (mouse.leftButton.wasPressedThisFrame)
+        {
+            mouseGestureOwnedByUI = !world.CursorLocked && IsPointerOverUI(mouse.position.ReadValue());
+        }
+
+    }
+
     private void LateUpdate()
     {
         if (!isInitialized || characterController == null || playerCamera == null || !inputEnabled)
@@ -71,23 +109,51 @@ public sealed class VoxelPlayerController : MonoBehaviour
             return;
         }
 
-        HandleCursorState();
+        bool cursorStateChanged = HandleCursorState();
         SampleTouchControls();
-        HandleReset();
-        HandleRebuild();
-        HandleLook();
-        HandleMovement();
+        bool controlsBlocked = cursorStateChanged || mouseGestureOwnedByUI || IsTextInputFocused();
+        if (!controlsBlocked)
+        {
+            HandleReset();
+            HandleRebuild();
+            HandleLook();
+        }
+        HandleMovement(!controlsBlocked);
         UpdateCamera();
     }
 
     private void OnDisable()
     {
+        ResetMobileInput();
         moveAction?.Disable();
         lookAction?.Disable();
         jumpAction?.Disable();
         rebuildAction?.Disable();
         resetAction?.Disable();
         sprintAction?.Disable();
+    }
+
+    private void OnEnable()
+    {
+        moveAction?.Enable();
+        lookAction?.Enable();
+        jumpAction?.Enable();
+        rebuildAction?.Enable();
+        resetAction?.Enable();
+        sprintAction?.Enable();
+    }
+
+    private void OnApplicationFocus(bool focused)
+    {
+        if (!focused) { ResetMobileInput(); mouseGestureOwnedByUI = false; }
+    }
+
+    private void OnApplicationPause(bool paused) { if (paused) ResetMobileInput(); }
+
+    private void ResetMobileInput()
+    {
+        mobileMoveInput = mobileLookInput = Vector2.zero;
+        mobileControls?.ResetInput();
     }
 
     private void OnDestroy()
@@ -137,22 +203,29 @@ public sealed class VoxelPlayerController : MonoBehaviour
         UpdateCamera(true);
     }
 
-    private void HandleCursorState()
+    private bool HandleCursorState()
     {
-        if (Application.isMobilePlatform) return;
+        if (Application.isMobilePlatform) return false;
         Keyboard keyboard = Keyboard.current;
         Mouse mouse = Mouse.current;
-
         if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
         {
             LockCursor(false);
-            return;
+            return true;
         }
 
         if (!world.CursorLocked && mouse != null && mouse.leftButton.wasPressedThisFrame)
         {
-            LockCursor(true);
+            if (!mouseGestureOwnedByUI)
+            {
+                EventSystem.current?.SetSelectedGameObject(null);
+                LockCursor(true);
+            }
+            return true;
         }
+
+        if (IsTextInputFocused()) LockCursor(false);
+        return false;
     }
 
     private void HandleLook()
@@ -193,9 +266,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
         UpdateCamera(true);
     }
 
-    private void HandleMovement()
+    private void HandleMovement(bool allowControls)
     {
-        Vector2 moveInput = Application.isMobilePlatform ? mobileMoveInput : moveAction.ReadValue<Vector2>();
+        Vector2 moveInput = !allowControls ? Vector2.zero :
+            Application.isMobilePlatform ? mobileMoveInput : moveAction.ReadValue<Vector2>();
         Vector3 cameraForward = Vector3.ProjectOnPlane(playerCamera.transform.forward, Vector3.up).normalized;
         Vector3 cameraRight = Vector3.ProjectOnPlane(playerCamera.transform.right, Vector3.up).normalized;
         Vector3 moveDirection = (cameraForward * moveInput.y + cameraRight * moveInput.x);
@@ -206,8 +280,11 @@ public sealed class VoxelPlayerController : MonoBehaviour
         }
 
         float worldScale = WorldScale;
-        float speed = (sprintAction.IsPressed() ? SprintSpeed : WalkSpeed) * worldScale;
-        bool isHoldingLift = !world.IsFirstPersonWorld && jumpAction.IsPressed();
+        bool isSprinting = allowControls && (Application.isMobilePlatform
+            ? mobileControls != null && mobileControls.IsSprinting : sprintAction.IsPressed());
+        float speed = (isSprinting ? SprintSpeed : WalkSpeed) * worldScale;
+        bool isHoldingLift = allowControls && !world.IsFirstPersonWorld && (Application.isMobilePlatform
+            ? mobileControls != null && mobileControls.IsAscending : jumpAction.IsPressed());
         float previousHeight = transform.position.y;
 
         if (characterController.isGrounded && verticalVelocity < 0f)
@@ -217,7 +294,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
         if (isHoldingLift)
         {
-            float riseTarget = (sprintAction.IsPressed() ? FlightRiseSpeed * 1.18f : FlightRiseSpeed) * worldScale;
+            float riseTarget = (isSprinting ? FlightRiseSpeed * 1.18f : FlightRiseSpeed) * worldScale;
             if (characterController.isGrounded)
             {
                 verticalVelocity = Mathf.Max(verticalVelocity, ForcedJumpVelocity * worldScale);
@@ -307,35 +384,38 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void SampleTouchControls()
     {
-        mobileMoveInput = Vector2.zero;
-        mobileLookInput = Vector2.zero;
-        Touchscreen screen = Touchscreen.current;
-        if (!Application.isMobilePlatform || screen == null) return;
-        bool hasMove = false, hasLook = false;
-        float joystickRadius = Mathf.Max(40f, Mathf.Min(Screen.width, Screen.height) * 0.13f);
-        foreach (var touch in screen.touches)
-        {
-            if (!touch.press.isPressed) continue;
-            Vector2 origin = touch.startPosition.ReadValue();
-            // Keep the upper portion available for the world's menu buttons.
-            if (origin.y > Screen.height * 0.70f) continue;
-            if (origin.x < Screen.width * 0.5f && !hasMove)
-            {
-                mobileMoveInput = Vector2.ClampMagnitude((touch.position.ReadValue() - origin) / joystickRadius, 1f);
-                hasMove = true;
-            }
-            else if (origin.x >= Screen.width * 0.5f && !hasLook)
-            {
-                mobileLookInput = touch.delta.ReadValue() * (140f / Mathf.Max(320f, Screen.width));
-                hasLook = true;
-            }
-        }
+        mobileMoveInput = Application.isMobilePlatform && mobileControls != null
+            ? mobileControls.MoveInput : Vector2.zero;
+        Vector2 look = mobileControls != null ? mobileControls.ConsumeLookDelta() : Vector2.zero;
+        mobileLookInput = Application.isMobilePlatform ? look : Vector2.zero;
     }
 
-    private void OnGUI()
+    public static bool IsPointerOverUI(Vector2 screenPosition)
     {
-        if (!inputEnabled || !Application.isMobilePlatform) return;
-        GUI.Box(new Rect(18f, Screen.height - 74f, 220f, 42f), "左下区域拖动：移动");
-        GUI.Box(new Rect(Screen.width - 238f, Screen.height - 74f, 220f, 42f), "右下区域拖动：环视");
+        EventSystem eventSystem = EventSystem.current;
+        if (eventSystem == null) return false;
+        if (uiPointerData == null || uiPointerEventSystem != eventSystem)
+        {
+            uiPointerEventSystem = eventSystem;
+            uiPointerData = new PointerEventData(eventSystem);
+        }
+        uiPointerData.Reset();
+        uiPointerData.position = screenPosition;
+        uiRaycastResults.Clear();
+        // Query this position now; IsPointerOverGameObject can describe the previous input update.
+        eventSystem.RaycastAll(uiPointerData, uiRaycastResults);
+        for (int i = 0; i < uiRaycastResults.Count; i++)
+        {
+            if (uiRaycastResults[i].module is GraphicRaycaster) return true;
+        }
+        return false;
+    }
+
+    public static bool IsTextInputFocused()
+    {
+        GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+        InputField input = selected != null ? selected.GetComponentInParent<InputField>() : null;
+        // Selection can precede InputField's deferred activation later in this same frame.
+        return input != null && input.isActiveAndEnabled && input.interactable;
     }
 }

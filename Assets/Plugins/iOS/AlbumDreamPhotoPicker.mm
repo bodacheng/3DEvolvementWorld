@@ -1,6 +1,6 @@
-// iOS 14+ system picker. Only explicitly selected image data crosses into Unity.
+// iOS 14+: explicit PhotoKit authorization and album selection, then bounded local-only thumbnails.
 #import <UIKit/UIKit.h>
-#import <PhotosUI/PhotosUI.h>
+#import <Photos/Photos.h>
 #import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
 
@@ -62,43 +62,46 @@ static NSArray *ADSubjects(CGImageRef image)
     } @catch (NSException *exception) { return @[]; }
 }
 
-static void ADEmit(NSString *receiver, NSString *request, NSString *kind, NSString *image, NSString *message, NSArray *subjects = nil)
+static void ADEmit(NSString *receiver, NSString *request, NSString *kind, NSString *image, NSString *message, NSArray *subjects = nil, NSUInteger total = 0, NSUInteger selected = 0, NSUInteger processed = 0)
 {
     NSMutableDictionary *event = [@{@"requestId": request ?: @"", @"kind": kind} mutableCopy];
     if (image) event[@"image"] = image;
     if (subjects) event[@"subjects"] = subjects;
     if (message) event[@"message"] = message;
+    event[@"total"] = @(MIN(total, (NSUInteger)INT_MAX));
+    event[@"selected"] = @(selected);
+    event[@"processed"] = @(processed);
     NSData *json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     if (json && receiver.length) UnitySendMessage(receiver.UTF8String, "OnAlbumPhotoEvent", [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);
 }
 
-// ImageIO decodes a small thumbnail directly. A fresh PNG contains no source EXIF,
-// filename, location, person identifier, asset identifier, or other metadata.
-static NSString *ADThumbnail(NSURL *url, NSArray **subjects)
+// PhotoKit provides a bounded local image. UIKit applies its orientation before
+// on-device subject detection; only a fresh 128px metadata-free PNG enters Unity.
+static NSString *ADThumbnail(UIImage *image, NSArray **subjects)
 {
-    if (!url) return nil;
-    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCache: @NO});
+    if (!image || image.size.width <= 0 || image.size.height <= 0) return nil;
+    CGFloat inputScale = MIN(1.0, 512.0 / MAX(image.size.width, image.size.height));
+    CGSize size = CGSizeMake(MAX(1, floor(image.size.width * inputScale)), MAX(1, floor(image.size.height * inputScale)));
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1;
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    UIImage *normalized = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
+    }];
+    CGImageRef source = normalized.CGImage;
     if (!source) return nil;
-    CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
-        (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-        (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-        (id)kCGImageSourceThumbnailMaxPixelSize: @512,
-        (id)kCGImageSourceShouldCacheImmediately: @YES
-    });
-    CFRelease(source);
-    if (!thumbnail) return nil;
-    if (subjects) *subjects = ADSubjects(thumbnail);
-    // The larger recognition input remains native and is released immediately.
-    CGFloat scale = MIN(1.0, 128.0 / MAX(CGImageGetWidth(thumbnail), CGImageGetHeight(thumbnail)));
-    size_t width = MAX(1, (size_t)(CGImageGetWidth(thumbnail) * scale));
-    size_t height = MAX(1, (size_t)(CGImageGetHeight(thumbnail) * scale));
+    if (subjects) *subjects = ADSubjects(source);
+    CGFloat scale = MIN(1.0, 128.0 / MAX(CGImageGetWidth(source), CGImageGetHeight(source)));
+    size_t width = MAX(1, (size_t)(CGImageGetWidth(source) * scale));
+    size_t height = MAX(1, (size_t)(CGImageGetHeight(source) * scale));
     CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(nil, width, height, 8, width * 4, colors, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(colors);
-    if (!context) { CGImageRelease(thumbnail); return nil; }
-    CGContextDrawImage(context, CGRectMake(0, 0, width, height), thumbnail);
-    CGImageRelease(thumbnail);
-    thumbnail = CGBitmapContextCreateImage(context);
+    if (!context) return nil;
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), source);
+    CGImageRef thumbnail = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
     if (!thumbnail) return nil;
     NSMutableData *png = [NSMutableData data];
@@ -113,76 +116,199 @@ static NSString *ADThumbnail(NSURL *url, NSArray **subjects)
     return valid && png.length <= 131072 ? [png base64EncodedStringWithOptions:0] : nil;
 }
 
-API_AVAILABLE(ios(14.0))
-@interface ADPicker : NSObject <PHPickerViewControllerDelegate>
+@class ADAlbumImport;
+@interface ADAlbumListController : UITableViewController
+@property(nonatomic, weak) ADAlbumImport *session;
+@end
+
+@interface ADAlbumImport : NSObject
 @property(nonatomic, copy) NSString *receiver;
 @property(nonatomic, copy) NSString *request;
-@property(nonatomic, strong) PHPickerViewController *picker;
-@property(nonatomic, strong) NSArray<PHPickerResult *> *results;
-@property(nonatomic, strong) NSProgress *progress;
+@property(nonatomic, strong) NSArray *collections;
+@property(nonatomic, strong) NSArray<PHAsset *> *assets;
+@property(nonatomic, strong) UINavigationController *navigation;
 @property(nonatomic) NSUInteger index;
 @property(nonatomic) NSUInteger token;
 @property(nonatomic) NSUInteger imported;
+@property(nonatomic) NSUInteger total;
+@property(nonatomic) NSUInteger processingToken;
+@property(nonatomic) int limit;
+@property(nonatomic) PHImageRequestID imageRequest;
 @property(nonatomic) BOOL finished;
+- (void)authorize;
+- (void)chooseAlbum;
+- (void)selectCollection:(NSInteger)index;
+- (void)loadAssets:(PHAssetCollection *)collection;
 - (void)next;
 - (void)finish:(NSString *)kind message:(NSString *)message;
 @end
-static ADPicker *activePicker API_AVAILABLE(ios(14.0));
+static ADAlbumImport *activeImport;
 
-@implementation ADPicker
+@implementation ADAlbumListController
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = @"选择一个相册";
+    self.navigationItem.prompt = @"本机合并 2–64 张；较大相册均匀抽样";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+}
+- (void)cancel { [self.session finish:@"cancel" message:nil]; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.session.collections.count; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Album"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"Album"];
+    id collection = self.session.collections[indexPath.row];
+    cell.textLabel.text = collection == NSNull.null ? @"已授权图库（全部可访问照片）" : (((PHAssetCollection *)collection).localizedTitle ?: @"未命名相册");
+    cell.detailTextLabel.text = @"点选后批量读取；仅使用已下载到本机的图片";
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    [self.session selectCollection:indexPath.row];
+}
+@end
+
+@implementation ADAlbumImport
 - (void)finish:(NSString *)kind message:(NSString *)message
 {
     if (self.finished) return;
     self.finished = YES;
-    [self.progress cancel];
-    self.progress = nil;
-    self.results = nil;
-    if (self.picker.presentingViewController) [self.picker dismissViewControllerAnimated:YES completion:nil];
-    self.picker = nil;
+    if (self.imageRequest != PHInvalidImageRequestID) [[PHImageManager defaultManager] cancelImageRequest:self.imageRequest];
+    self.imageRequest = PHInvalidImageRequestID;
+    if (self.navigation.presentingViewController) [self.navigation dismissViewControllerAnimated:YES completion:nil];
+    self.navigation = nil;
+    self.collections = nil;
+    self.assets = nil;
     ADEmit(self.receiver, self.request, kind, nil, message);
-    if (activePicker == self) activePicker = nil;
+    if (activeImport == self) activeImport = nil;
 }
-- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results
+- (void)authorize
+{
+    if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPhotoLibraryUsageDescription"]) {
+        [self finish:@"error" message:@"This app build is missing its Photos permission description."];
+        return;
+    }
+    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) { [self chooseAlbum]; return; }
+    if (status != PHAuthorizationStatusNotDetermined) { [self finish:@"denied" message:nil]; return; }
+    __weak ADAlbumImport *weakSelf = self;
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus authorized) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ADAlbumImport *session = weakSelf;
+            if (!session || session.finished) return;
+            if (authorized == PHAuthorizationStatusAuthorized || authorized == PHAuthorizationStatusLimited) [session chooseAlbum];
+            else [session finish:@"denied" message:nil];
+        });
+    }];
+}
+- (void)chooseAlbum
 {
     if (self.finished) return;
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    self.picker = nil;
-    if (!results.count) { [self finish:@"cancel" message:nil]; return; }
-    self.results = [results subarrayWithRange:NSMakeRange(0, MIN(results.count, 12u))];
+    PHFetchResult<PHAssetCollection *> *albums = [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum subtype:PHAssetCollectionSubtypeAny options:nil];
+    NSMutableArray *collections = [NSMutableArray new];
+    [albums enumerateObjectsUsingBlock:^(PHAssetCollection *album, NSUInteger index, BOOL *stop) { [collections addObject:album]; }];
+    [collections sortUsingComparator:^NSComparisonResult(PHAssetCollection *a, PHAssetCollection *b) {
+        return [(a.localizedTitle ?: @"") localizedStandardCompare:(b.localizedTitle ?: @"")];
+    }];
+    // Limited access may expose no album metadata. Still require the user to
+    // explicitly select the authorized subset, never silently scan the library.
+    [collections addObject:NSNull.null];
+    self.collections = collections;
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) if (candidate.isKeyWindow) window = candidate;
+    }
+    // Unity players may use classic UIApplication lifecycle without scenes.
+    if (!window) for (UIWindow *candidate in UIApplication.sharedApplication.windows)
+        if (candidate.isKeyWindow) { window = candidate; break; }
+    if (!window) window = UIApplication.sharedApplication.windows.firstObject;
+    UIViewController *presenter = window.rootViewController;
+    while (presenter.presentedViewController) presenter = presenter.presentedViewController;
+    if (!presenter) { [self finish:@"error" message:@"No active window can show the album chooser."]; return; }
+    ADAlbumListController *list = [[ADAlbumListController alloc] initWithStyle:UITableViewStylePlain];
+    list.session = self;
+    self.navigation = [[UINavigationController alloc] initWithRootViewController:list];
+    self.navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+    [presenter presentViewController:self.navigation animated:YES completion:nil];
+}
+- (void)selectCollection:(NSInteger)index
+{
+    if (self.finished || index < 0 || (NSUInteger)index >= self.collections.count) return;
+    id collection = self.collections[index];
+    self.collections = nil;
+    __weak ADAlbumImport *weakSelf = self;
+    [self.navigation dismissViewControllerAnimated:YES completion:^{
+        ADAlbumImport *session = weakSelf;
+        if (!session || session.finished) return;
+        session.navigation = nil;
+        [session loadAssets:collection == NSNull.null ? nil : collection];
+    }];
+}
+- (void)loadAssets:(PHAssetCollection *)collection
+{
+    PHFetchOptions *options = [PHFetchOptions new];
+    options.includeHiddenAssets = NO;
+    options.predicate = [NSPredicate predicateWithFormat:@"mediaType == %d", PHAssetMediaTypeImage];
+    PHFetchResult<PHAsset *> *result = collection
+        ? [PHAsset fetchAssetsInAssetCollection:collection options:options]
+        : [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:options];
+    NSUInteger count = result.count;
+    if (count < 2) { [self finish:@"error" message:@"The selected album needs at least two accessible photos."]; return; }
+    NSUInteger limit = MIN((NSUInteger)self.limit, count);
+    NSMutableArray *assets = [NSMutableArray arrayWithCapacity:limit];
+    for (NSUInteger i = 0; i < limit; ++i)
+        [assets addObject:[result objectAtIndex:limit <= 1 ? 0 : (NSUInteger)((uint64_t)i * (count - 1) / (limit - 1))]];
+    self.assets = assets;
+    self.total = count;
+    ADEmit(self.receiver, self.request, @"collection", nil, nil, nil, count, limit, 0);
     [self next];
 }
 - (void)next
 {
     if (self.finished) return;
-    if (self.index >= self.results.count) {
-        [self finish:self.imported ? @"complete" : @"error" message:self.imported ? nil : @"No selected image could be read."];
+    ADEmit(self.receiver, self.request, @"progress", nil, nil, nil, self.total, self.assets.count, self.index);
+    if (self.index >= self.assets.count) {
+        [self finish:self.imported ? @"complete" : @"error" message:self.imported ? nil : @"No local thumbnails were available."];
         return;
     }
-    NSItemProvider *provider = self.results[self.index++].itemProvider;
     NSUInteger token = ++self.token;
-    if (![provider hasItemConformingToTypeIdentifier:@"public.image"]) { [self next]; return; }
-    __weak ADPicker *weakSelf = self;
-    self.progress = [provider loadFileRepresentationForTypeIdentifier:@"public.image" completionHandler:^(NSURL *url, NSError *error) {
-        @autoreleasepool {
-            NSArray *subjects = nil;
-            NSString *encoded = error ? nil : ADThumbnail(url, &subjects);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ADPicker *session = weakSelf;
-                if (!session || session.finished || session.token != token) return;
-                ++session.token; // Ignore a timer or late callback for this item.
-                session.progress = nil;
-                if (encoded) { ++session.imported; ADEmit(session.receiver, session.request, @"photo", encoded, nil, subjects); }
-                [session next];
+    PHAsset *asset = self.assets[self.index++];
+    PHImageRequestOptions *options = [PHImageRequestOptions new];
+    options.networkAccessAllowed = NO;
+    options.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    options.resizeMode = PHImageRequestOptionsResizeModeExact;
+    __weak ADAlbumImport *weakSelf = self;
+    self.imageRequest = [[PHImageManager defaultManager] requestImageForAsset:asset targetSize:CGSizeMake(512, 512) contentMode:PHImageContentModeAspectFit options:options resultHandler:^(UIImage *image, NSDictionary *info) {
+        if ([info[PHImageResultIsDegradedKey] boolValue]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ADAlbumImport *session = weakSelf;
+            if (!session || session.finished || session.token != token || session.processingToken == token) return;
+            session.processingToken = token;
+            session.imageRequest = PHInvalidImageRequestID;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                @autoreleasepool {
+                    NSArray *subjects = nil;
+                    NSString *encoded = ADThumbnail(image, &subjects);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        ADAlbumImport *completed = weakSelf;
+                        if (!completed || completed.finished || completed.token != token) return;
+                        ++completed.token;
+                        if (encoded) { ++completed.imported; ADEmit(completed.receiver, completed.request, @"photo", encoded, nil, subjects); }
+                        [completed next];
+                    });
+                }
             });
-        }
+        });
     }];
-    // A damaged or cloud-only selection cannot hold the import session forever.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        ADPicker *session = weakSelf;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        ADAlbumImport *session = weakSelf;
         if (!session || session.finished || session.token != token) return;
         ++session.token;
-        [session.progress cancel];
-        session.progress = nil;
+        if (session.imageRequest != PHInvalidImageRequestID) [[PHImageManager defaultManager] cancelImageRequest:session.imageRequest];
+        session.imageRequest = PHInvalidImageRequestID;
         [session next];
     });
 }
@@ -194,37 +320,21 @@ extern "C" __attribute__((visibility("default"))) void AlbumDream_PickPhotos(con
     NSString *request = requestId ? [NSString stringWithUTF8String:requestId] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         if (@available(iOS 14.0, *)) {
-            if (activePicker) { ADEmit(receiver, request, @"error", nil, @"A photo selection is already open."); return; }
-            UIWindow *window = nil;
-            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
-                for (UIWindow *candidate in ((UIWindowScene *)scene).windows) if (candidate.isKeyWindow) window = candidate;
-            }
-            UIViewController *presenter = window.rootViewController;
-            while (presenter.presentedViewController) presenter = presenter.presentedViewController;
-            if (!presenter) { ADEmit(receiver, request, @"error", nil, @"No active window can show the photo picker."); return; }
-            ADPicker *session = [ADPicker new];
+            if (activeImport) { ADEmit(receiver, request, @"error", nil, @"An album import is already running."); return; }
+            ADAlbumImport *session = [ADAlbumImport new];
             session.receiver = receiver;
             session.request = request;
-            // No PHPhotoLibrary parameter: the picker exposes no asset identifiers.
-            PHPickerConfiguration *configuration = [PHPickerConfiguration new];
-            configuration.filter = PHPickerFilter.imagesFilter;
-            configuration.selectionLimit = MAX(1, MIN(12, maxPhotos));
-            session.picker = [[PHPickerViewController alloc] initWithConfiguration:configuration];
-            session.picker.delegate = session;
-            session.picker.modalPresentationStyle = UIModalPresentationFullScreen;
-            activePicker = session;
-            [presenter presentViewController:session.picker animated:YES completion:nil];
-        } else {
-            ADEmit(receiver, request, @"error", nil, @"Photo selection requires iOS 14 or newer.");
-        }
+            session.limit = MAX(2, MIN(64, maxPhotos));
+            session.imageRequest = PHInvalidImageRequestID;
+            activeImport = session;
+            [session authorize];
+        } else ADEmit(receiver, request, @"error", nil, @"Album selection requires iOS 14 or newer.");
     });
 }
-
 extern "C" __attribute__((visibility("default"))) void AlbumDream_CancelPhotos(const char *requestId)
 {
     NSString *request = requestId ? [NSString stringWithUTF8String:requestId] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (@available(iOS 14.0, *)) if ([activePicker.request isEqualToString:request]) [activePicker finish:@"cancel" message:nil];
+        if ([activeImport.request isEqualToString:request]) [activeImport finish:@"cancel" message:nil];
     });
 }

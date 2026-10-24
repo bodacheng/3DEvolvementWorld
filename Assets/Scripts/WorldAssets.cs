@@ -10,20 +10,24 @@ public static class WorldAssets
 {
     public const string OpaqueAddress = "WorldLitOpaque";
     public const string EmissiveAddress = "WorldLitEmissive";
+    public const string UIPrefabAddress = "DreamRoomUI";
     public const string ContentRoot = "Assets/LocalContent";
     public const string OpaquePath = ContentRoot + "/Materials/WorldLitOpaque.mat";
     public const string EmissivePath = ContentRoot + "/Materials/WorldLitEmissive.mat";
+    public const string UIPrefabPath = ContentRoot + "/UI/DreamRoomUI.prefab";
 
     private static AsyncOperationHandle<IResourceLocator> initialization;
     private static AsyncOperationHandle<Material> opaque;
     private static AsyncOperationHandle<Material> emissive;
+    private static AsyncOperationHandle<GameObject> uiPrefab;
     private static bool loading;
     public static bool IsReady { get; private set; }
     public static string Error { get; private set; }
+    public static GameObject UIPrefab => uiPrefab.IsValid() && uiPrefab.Status == AsyncOperationStatus.Succeeded ? uiPrefab.Result : null;
 
     public static IEnumerator Initialize()
     {
-        if (IsReady) yield break;
+        if (IsReady || Error != null) yield break;
         if (loading)
         {
             while (loading) yield return null;
@@ -42,8 +46,10 @@ public static class WorldAssets
         // Async loading avoids blocking the main thread during iOS bundle initialization.
         opaque = Addressables.LoadAssetAsync<Material>(OpaqueAddress);
         emissive = Addressables.LoadAssetAsync<Material>(EmissiveAddress);
+        uiPrefab = Addressables.LoadAssetAsync<GameObject>(UIPrefabAddress);
         yield return opaque;
         yield return emissive;
+        yield return uiPrefab;
         if (opaque.Status != AsyncOperationStatus.Succeeded || emissive.Status != AsyncOperationStatus.Succeeded)
         {
             Fail("Local world materials failed to load", opaque.OperationException ?? emissive.OperationException);
@@ -52,6 +58,12 @@ public static class WorldAssets
         if (!Valid(opaque.Result) || !Valid(emissive.Result) || !emissive.Result.IsKeywordEnabled("_EMISSION"))
         {
             Fail("Local world materials are missing their URP Lit shader variants", null);
+            yield break;
+        }
+        if (uiPrefab.Status != AsyncOperationStatus.Succeeded || uiPrefab.Result == null ||
+            uiPrefab.Result.GetComponent<DreamRoomUIView>() == null)
+        {
+            Fail("Local UI prefab failed to load or is missing DreamRoomUIView", uiPrefab.OperationException);
             yield break;
         }
         IsReady = true;
@@ -71,7 +83,14 @@ public static class WorldAssets
 
     private static void Fail(string message, Exception cause)
     {
-        Release();
+        // A successful UI load must remain usable to display a material/catalog
+        // failure in a player build, where the scene preview has been stripped.
+        if (UIPrefab != null && UIPrefab.GetComponent<DreamRoomUIView>() != null) {
+            IsReady = false; loading = false;
+            if (opaque.IsValid()) Addressables.Release(opaque);
+            if (emissive.IsValid()) Addressables.Release(emissive);
+            opaque = default; emissive = default;
+        } else Release();
         Error = message + (cause == null ? "." : ": " + cause.Message);
         Debug.LogError(Error);
     }
@@ -85,9 +104,11 @@ public static class WorldAssets
         Error = null;
         if (opaque.IsValid()) Addressables.Release(opaque);
         if (emissive.IsValid()) Addressables.Release(emissive);
+        if (uiPrefab.IsValid()) Addressables.Release(uiPrefab);
         if (initialization.IsValid()) Addressables.Release(initialization);
         opaque = default;
         emissive = default;
+        uiPrefab = default;
         initialization = default;
     }
 }

@@ -27,7 +27,7 @@ public static class DreamSurfaceChecks
         int initialSignature = DreamSurfaceEvolution.Signature(first);
         int initialCount = clone.instructions.Count;
         bool structuralChange = false, appliedPixelsChanged = false;
-        int successes = 0;
+        int successes = 0, previousLayers = clone.instructions.Count;
         for (int i = 0; i < 100; i++)
         {
             int previousSignature = DreamSurfaceEvolution.Signature(clone);
@@ -36,16 +36,23 @@ public static class DreamSurfaceChecks
             {
                 successes++;
                 Require(previousSignature != DreamSurfaceEvolution.Signature(clone), "An accepted surface cannot merely increment a generation number.");
-                Require(Difference(previous, DreamSurfaceEvolution.GeneratePixels(clone, 32)) >= 0.018f, "Every accepted skin must change visible pixels.");
+                Require(clone.recentSignatures[clone.recentSignatures.Length - 1] == DreamSurfaceEvolution.Signature(clone),
+                    "skin refinement recorded an obsolete resolution tier in its accepted history");
+                Require(Difference(previous, DreamSurfaceEvolution.GeneratePixels(clone, 32)) >= 0.035f, "Every accepted skin must produce the stronger visible pixel change.");
+                if (clone.generation >= 4) Require(DreamSurfaceEvolution.TextureSize(clone) == 256, "fine skin still waits longer than four accepted generations");
                 appliedPixelsChanged = true;
             }
+            Require(clone.instructions.Count >= previousLayers, "skin detail layers regressed");
+            previousLayers = clone.instructions.Count;
             structuralChange |= clone.instructions.Count != initialCount;
             Require(DreamSurfaceEvolution.IsValid(clone) && clone.instructions.Count >= 2 && clone.instructions.Count <= 8 && clone.recentSignatures.Length <= 24,
                 "Repeated creation must remain inside the instruction/history budget.");
             Require(clone.trials == clone.accepted + clone.rejected && clone.generation == clone.accepted,
                 "Content statistics must describe evaluated candidates and actually accepted skins.");
         }
-        Require(successes >= 20 && structuralChange && appliedPixelsChanged, "Evolution must create new visible compositions, including inserting/removing drawing operations.");
+        Require(clone.instructions.Count == DreamSurfaceEvolution.MaximumInstructions && DreamSurfaceEvolution.TextureSize(clone) == 256,
+            "skin did not grow to its finer layered texture tier");
+        Require(successes >= 20 && structuralChange && appliedPixelsChanged, "Evolution must create new visible compositions, including growing and recomposing drawing layers.");
         Require(DreamSurfaceEvolution.Signature(first) == initialSignature && saved == JsonUtility.ToJson(first), "Mutation and cloning must not modify the source program.");
         var replay = JsonUtility.FromJson<DreamSurfaceGenome>(JsonUtility.ToJson(clone));
         Require(SamePixels(DreamSurfaceEvolution.GeneratePixels(clone, 64), DreamSurfaceEvolution.GeneratePixels(replay, 64)), "Multi-generation recipes must reproduce their final image after reload.");
@@ -70,7 +77,7 @@ public static class DreamSurfaceChecks
                 "The actual runtime texture must be mipmapped, repeatable and release its CPU pixel copy.");
         }
         finally { UnityEngine.Object.DestroyImmediate(texture); }
-        Debug.Log("DREAM_SURFACE_ALGORITHMS_PASS: deterministic photo layout, executable motif insertion/removal, visible novel pixels, bounded evolution, save replay, malformed/legacy records, runtime texture creation.");
+        Debug.Log("DREAM_SURFACE_ALGORITHMS_PASS: deterministic photo layout, executable motif growth/recomposition, visible novel pixels, bounded evolution, save replay, malformed/legacy records, runtime texture creation.");
     }
 
     private static AlbumDreamProfile Profile(bool alternateLayout)

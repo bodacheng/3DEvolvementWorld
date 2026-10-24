@@ -25,6 +25,18 @@ public partial class EvolvingVoxelGame
         RequireGeneration(JsonUtility.ToJson(forward) == JsonUtility.ToJson(reverse), "Subject seeds must be independent of picker ordering.");
         RequireGeneration(JsonUtility.ToJson(forward) == JsonUtility.ToJson(AlbumDreamAnalysis.Sanitize(forward)), "Subject-bearing profile must survive sanitize roundtrip exactly.");
 
+        var album = new AlbumDreamPhotoPixels[AlbumDreamAnalysis.MaximumPhotos];
+        var crowded = new AlbumDreamPhotoPixels(pixels, 8, 8) { subjects = new[] {
+            human.subjects[0], human.subjects[0], human.subjects[0], human.subjects[0]
+        }};
+        for (int i = 0; i < album.Length - 1; i++) album[i] = crowded;
+        album[album.Length - 1] = animal;
+        var combined = AlbumDreamAnalysis.Analyze(album);
+        RequireGeneration(combined.creatureSeeds.Length == 2, "Subjects in the last album photograph were lost to the old 48-observation limit.");
+        Array.Reverse(album);
+        RequireGeneration(JsonUtility.ToJson(combined) == JsonUtility.ToJson(AlbumDreamAnalysis.Analyze(album)),
+            "Large album subject aggregation depends on photo order.");
+
         var unknown = new AlbumDreamPhotoPixels(pixels, 8, 8) { subjects = new[] {
             new AlbumDreamSubject { kind = "human", confidence = 0.2f },
             new AlbumDreamSubject { kind = "identity", confidence = 1f },

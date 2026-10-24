@@ -36,7 +36,19 @@ public sealed partial class EvolvingVoxelGame
         }
         ValidateDreamCreatureGraphAndCollision();
 
-        // Apply many bounded proposals at actual room centers; each live capsule has a floor.
+        // A full population should receive one visible proposal each in roughly
+        // five seconds, with at most one expensive appearance rebuild per frame.
+        int schedulerTrials = dreamCreatureState.morphologyTrials;
+        for (int frame = 0; frame < 104; frame++) {
+            int before = dreamCreatureState.morphologyTrials;
+            TickDreamCreatures(.05f);
+            RequireGeneration(dreamCreatureState.morphologyTrials - before <= 1, "fast scheduler rebuilt several appearances in one frame");
+        }
+        RequireGeneration(dreamCreatureState.morphologyTrials - schedulerTrials >= DreamCreaturePopulationLimit,
+            "full population still waits longer than five seconds for visible evolution opportunities");
+
+        // Collect actual action outcomes before evolution; clock pulses without experience
+        // must no longer be sufficient to claim a smarter or more varied creature.
         int initialActionCount = 0;
         foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages) initialActionCount += lineage.motions.actions.Count;
         for (int pulse = 0; pulse < 32; pulse++)
@@ -45,7 +57,8 @@ public sealed partial class EvolvingVoxelGame
             {
                 Vector3 center = DreamCreatureRoomCenter(DreamCreatureRoomAt(runtime.Agent.Position));
                 runtime.Agent.ShiftOrigin(runtime.Agent.Position - center);
-                runtime.Agent.Tick(.025f, center, false, playerRoot.position, false);
+                for (int frame = 0; frame < 140; frame++)
+                    runtime.Agent.Tick(.05f, center + Vector3.forward * .25f, true, playerRoot.position, false);
             }
             Physics.SyncTransforms();
             EvolveDreamCreaturePopulation();
@@ -80,10 +93,30 @@ public sealed partial class EvolvingVoxelGame
         RequireGeneration(performedAfter > performedBefore && performedEvolved.Count > 0, "generated actions were never performed by live rigs");
 
         DreamCreatureEvolutionPaused = true;
+        var pausedLearning = new Dictionary<int, string>();
+        var pausedSpatial = new Dictionary<int, string>();
+        foreach (DreamCreatureRuntime runtime in dreamCreatures)
+        {
+            pausedLearning[runtime.Lineage.id] = JsonUtility.ToJson(runtime.Agent.MotionLibrary.learning);
+            pausedSpatial[runtime.Lineage.id] = JsonUtility.ToJson(runtime.Lineage.spatial);
+        }
         int pausedTrials = dreamCreatureState.morphologyTrials;
+        int pausedNeuralTrials = 0;
+        foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages) pausedNeuralTrials += lineage.motions.brain.trials;
         for (int tick = 0; tick < 240; tick++) TickDreamCreatures(.05f);
         RequireGeneration(pausedTrials == dreamCreatureState.morphologyTrials, "paused dream evolution continued mutating");
+        int afterPausedNeuralTrials = 0;
+        foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages) afterPausedNeuralTrials += lineage.motions.brain.trials;
+        RequireGeneration(pausedNeuralTrials == afterPausedNeuralTrials, "pause continued evolving neural circuits");
+        foreach (DreamCreatureRuntime runtime in dreamCreatures)
+        {
+            RequireGeneration(pausedLearning[runtime.Lineage.id] == JsonUtility.ToJson(runtime.Agent.MotionLibrary.learning),
+                "world pause continued changing learned policy values or experience");
+            RequireGeneration(pausedSpatial[runtime.Lineage.id] == JsonUtility.ToJson(runtime.Lineage.spatial),
+                "world pause continued changing remembered rooms or player routes");
+        }
         DreamCreatureEvolutionPaused = false;
+        for (int tick = 0; tick < 4; tick++) TickDreamCreatures(.05f);
         DreamCreaturePersistentData evolved = CaptureDreamCreatureState();
         BackroomsPersistentData location = CaptureBackroomsState();
         int beforeRevision = evolved.lineages[0].morphology.revision;
@@ -98,7 +131,23 @@ public sealed partial class EvolvingVoxelGame
             }
             runtime.Agent.ShiftOrigin(runtime.Agent.Position - safe);
         }
+        var priorLearning = new Dictionary<int, string>();
+        var priorSpatial = new Dictionary<int, string>();
+        foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
+            if (lineage.hasPrevious)
+            {
+                priorLearning[lineage.id] = JsonUtility.ToJson(lineage.previousMotions.learning);
+                priorSpatial[lineage.id] = JsonUtility.ToJson(lineage.previousSpatial);
+            }
         RequireGeneration(RollbackDreamCreatureEvolution() && DreamCreatureEvolutionPaused, "dream rollback failed to restore/pause");
+        foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
+            if (priorLearning.TryGetValue(lineage.id, out string expectedLearning))
+            {
+                RequireGeneration(expectedLearning == JsonUtility.ToJson(lineage.motions.learning),
+                    "world rollback lost checkpoint learning values or successful memories");
+                RequireGeneration(priorSpatial[lineage.id] == JsonUtility.ToJson(lineage.spatial),
+                    "world rollback lost checkpoint room memory or observed player routes");
+            }
         RequireGeneration(dreamCreatureState.lineages[0].morphology.revision < beforeRevision, "rollback did not restore the previous morphology");
         RequireGeneration(!RollbackDreamCreatureEvolution(), "dream rollback retained a second checkpoint");
         RestoreDreamCreatureState(evolved);
@@ -110,6 +159,14 @@ public sealed partial class EvolvingVoxelGame
         {
             DreamCreatureLineage expected = evolved.lineages[i], actual = dreamCreatureState.lineages[i];
             RequireGeneration(JsonUtility.ToJson(expected.morphology) == JsonUtility.ToJson(actual.morphology), "saved dream morphology changed on reload");
+            RequireGeneration(JsonUtility.ToJson(expected.motions.brain) == JsonUtility.ToJson(actual.motions.brain),
+                "saved neural graph/recurrent memory changed on world reload");
+            RequireGeneration(expected.motions.learning.transitions > 0 &&
+                JsonUtility.ToJson(expected.motions.learning) == JsonUtility.ToJson(actual.motions.learning),
+                "learned policy, outcomes or useful memories changed on full world reload");
+            RequireGeneration(expected.spatial != null && expected.spatial.rooms.Count > 0 &&
+                JsonUtility.ToJson(expected.spatial) == JsonUtility.ToJson(actual.spatial),
+                "learned rooms/player routes changed on full world reload");
             RequireGeneration(expected.motions.accepted == actual.motions.accepted && expected.motions.actions.Count == actual.motions.actions.Count,
                 "saved dream action repertoire changed on reload");
             for (int j = 0; j < expected.motions.actions.Count; j++)
@@ -191,17 +248,35 @@ public sealed partial class EvolvingVoxelGame
                 DreamMonsterAgent probe = probeObject.AddComponent<DreamMonsterAgent>();
                 probe.Initialize(new DreamCreatureMorphology { kind = kind, bodyRatio = 1.25f, widthRatio = 1.2f, limbRatio = 1.25f },
                     DreamMotionEvolution.CreateDefault(731), start, 731);
+                var trackedProbe = new DreamCreatureRuntime { Agent = probe, LastPosition = start,
+                    Lineage = new DreamCreatureLineage { id = 900 + (int)kind, spatial = new DreamSpatialMemory() } };
+                ObserveDreamCreatureEnvironment(trackedProbe, DreamCreatureRoomAt(start), false, .05f);
                 Physics.SyncTransforms();
                 for (int tick = 0; tick < 2600 && DreamCreatureFlatDistance(probe.Position, target) > .12f; tick++)
+                {
                     probe.Tick(.05f, target, true, start + Vector3.up * 10f, false);
+                    ObserveDreamCreatureEnvironment(trackedProbe, DreamCreatureRoomAt(probe.Position), false, .05f);
+                    trackedProbe.LastPosition = probe.Position;
+                }
                 RequireGeneration(DreamCreatureFlatDistance(probe.Position, target) <= .12f, "physical " + kind + " capsule cannot pass an open doorway");
                 RequireGeneration(probe.Position.y > -.1f && probe.Position.y < .1f && probe.IsGrounded, "creature left its floor");
+                RequireGeneration(trackedProbe.Lineage.spatial.rooms.Count >= 2,
+                    "physical room crossing did not update bounded navigation memory");
+                RequireGeneration(probe.MotionLibrary.learning.replay.Exists(experience => !experience.before.visible && experience.reward > .3f) ||
+                    probe.MotionLibrary.learning.validation.Exists(experience => !experience.before.visible && experience.reward > .3f),
+                    "physical discovery of a new room did not contribute its exploration reward");
                 probe.ShiftOrigin(probe.Position - start);
                 Vector3 closedDirection = new Vector3(BackroomsTopology.DeltaX[closed], 0f, BackroomsTopology.DeltaZ[closed]);
                 Vector3 forbidden = start + closedDirection * BackroomsRoomSize;
                 Physics.SyncTransforms();
                 for (int tick = 0; tick < 1500; tick++) probe.Tick(.05f, forbidden, true, start + Vector3.up * 10f, false);
-                RequireGeneration(Vector3.Dot(probe.Position - start, closedDirection) < BackroomsRoomSize * .5f - .15f && probe.CollisionStops > 0,
+                var chunkKey = new BackroomsTopology.Key(BackroomsTopology.FloorDiv(probeRoom.X, BackroomsTopology.RoomsPerChunk),
+                    BackroomsTopology.FloorDiv(probeRoom.Z, BackroomsTopology.RoomsPerChunk));
+                int localX = (int)(probeRoom.X - chunkKey.X * BackroomsTopology.RoomsPerChunk);
+                int localZ = (int)(probeRoom.Z - chunkKey.Z * BackroomsTopology.RoomsPerChunk);
+                float wallOffset = backroomsChunks[chunkKey].Layout.WallOffset(localX, localZ, closed) *
+                    (closed == BackroomsTopology.North || closed == BackroomsTopology.East ? 1f : -1f);
+                RequireGeneration(Vector3.Dot(probe.Position - start, closedDirection) < BackroomsRoomSize * (.5f + wallOffset) - .15f && probe.CollisionStops > 0,
                     "physical " + kind + " capsule crossed a closed wall");
                 probeObject.SetActive(false); Destroy(probeObject); probeObject = null;
             }

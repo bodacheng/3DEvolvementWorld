@@ -66,6 +66,7 @@ public static class EnvTestAddressables
             AddressableAssetEntry entry = settings.CreateOrMoveEntry(guid, group, false, false);
             string address = path == WorldAssets.OpaquePath ? WorldAssets.OpaqueAddress :
                 path == WorldAssets.EmissivePath ? WorldAssets.EmissiveAddress :
+                path == WorldAssets.UIPrefabPath ? WorldAssets.UIPrefabAddress :
                 path.Substring(WorldAssets.ContentRoot.Length + 1);
             entry.SetAddress(address, false);
             entry.SetLabel("local", true, false, false);
@@ -110,6 +111,11 @@ public static class EnvTestAddressables
         }
         ValidateMaterial(settings, WorldAssets.OpaquePath, WorldAssets.OpaqueAddress, false);
         ValidateMaterial(settings, WorldAssets.EmissivePath, WorldAssets.EmissiveAddress, true);
+        GameObject ui = AssetDatabase.LoadAssetAtPath<GameObject>(WorldAssets.UIPrefabPath);
+        AddressableAssetEntry uiEntry = settings.FindAssetEntry(AssetDatabase.AssetPathToGUID(WorldAssets.UIPrefabPath));
+        if (ui == null || ui.GetComponent<DreamRoomUIView>() == null || uiEntry == null || uiEntry.address != WorldAssets.UIPrefabAddress)
+            throw new BuildFailedException("Author the UI prefab and register its local Addressables entry: " + WorldAssets.UIPrefabPath);
+        DreamRoomUIPrefabAuthoring.ValidatePrefab(ui);
         foreach (string guid in AssetDatabase.FindAssets(string.Empty, new[] { WorldAssets.ContentRoot }))
         {
             if (!AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(guid)) && settings.FindAssetEntry(guid) == null)

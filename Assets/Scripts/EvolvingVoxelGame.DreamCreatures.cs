@@ -4,7 +4,7 @@ using UnityEngine;
 
 public sealed partial class EvolvingVoxelGame
 {
-    // A bounded lineage archive persists learned movement programs, not photographs.
+    // A bounded lineage archive persists neural circuits, recurrent memory and procedural movement programs.
     [Serializable]
     private sealed class DreamCreaturePersistentData
     {
@@ -28,9 +28,11 @@ public sealed partial class EvolvingVoxelGame
         public bool hasPrevious;
         public DreamCreatureMorphology previousMorphology;
         public DreamMotionLibrary previousMotions;
+        public DreamSpatialMemory previousSpatial;
         public bool hasPosition;
         public long roomX;
         public long roomZ;
+        public DreamSpatialMemory spatial;
     }
 
     private sealed class DreamCreatureRuntime
@@ -45,10 +47,13 @@ public sealed partial class EvolvingVoxelGame
         public DreamMonsterBehavior LastBehavior;
         public BackroomsTopology.Key PreviousDestination;
         public bool HasPreviousDestination;
+        public bool HasNavigationRoom, HasObservedRoom;
+        public BackroomsTopology.Key NavigationRoom, ObservedRoom;
+        public Vector3 PreviousObservedPlayerPosition;
     }
 
     private const int DreamCreaturePopulationLimit = 6;
-    private const float DreamCreatureEvolutionInterval = 3f;
+    private const float DreamCreatureEvolutionInterval = .8f;
     private const float DreamCreatureSpawnDistance = 3.7f;
     private const float DreamCreatureSafeEvolutionDistance = 2.8f;
     private readonly List<DreamCreatureRuntime> dreamCreatures = new List<DreamCreatureRuntime>();
@@ -62,7 +67,13 @@ public sealed partial class EvolvingVoxelGame
     private bool DreamCreatureEvolutionPaused
     {
         get => dreamCreatureState != null && dreamCreatureState.paused;
-        set { if (dreamCreatureState != null) { dreamCreatureState.paused = value; MarkDirty(); } }
+        set {
+            if (dreamCreatureState == null) return;
+            dreamCreatureState.paused = value;
+            foreach (DreamCreatureRuntime runtime in dreamCreatures)
+                if (runtime.Agent != null) runtime.Agent.LearningEnabled = !value;
+            MarkDirty();
+        }
     }
 
     private string DreamCreatureStatus
@@ -70,15 +81,25 @@ public sealed partial class EvolvingVoxelGame
         get
         {
             if (dreamCreatureState == null) return "梦魇尚未苏醒";
-            int actions = 0, revision = 0, skins = 0, structures = 0;
-            long accepted = 0, trials = 0;
+            int actions = 0, revision = 0, skins = 0, structures = 0, neurons = 0, synapses = 0, behaviors = 7;
+            long accepted = 0, trials = 0, experiences = 0, rewarded = 0;
             foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
             {
                 if (lineage.motions != null)
                 {
+                    DreamMonsterAgent active = null;
+                    foreach (DreamCreatureRuntime creature in dreamCreatures)
+                        if (creature.Lineage.id == lineage.id) { active = creature.Agent; break; }
+                    experiences += active != null ? active.LearningTransitions : lineage.motions.learning?.transitions ?? 0;
+                    rewarded += active != null ? active.RewardedLearningTransitions : lineage.motions.learning?.rewardedTransitions ?? 0;
                     actions += lineage.motions.actions != null ? lineage.motions.actions.Count : 0;
                     accepted += lineage.motions.accepted;
                     trials += lineage.motions.trials;
+                    if (lineage.motions.brain != null) {
+                        neurons += lineage.motions.brain.neurons.Count;
+                        synapses += lineage.motions.brain.synapses.Count;
+                        behaviors = Mathf.Max(behaviors, DreamNeuralEvolution.AvailableBehaviors(lineage.motions.brain));
+                    }
                 }
                 revision = Mathf.Max(revision, lineage.morphology != null ? lineage.morphology.revision : 0);
                 if (lineage.morphology?.surface != null) skins = Mathf.Max(skins, lineage.morphology.surface.generation);
@@ -86,6 +107,8 @@ public sealed partial class EvolvingVoxelGame
             }
             return $"梦魇 {dreamCreatures.Count}/{DreamCreaturePopulationLimit}  外形代数 {revision}  动作 {actions}  通过 {accepted}/{trials}" +
                 (dreamCreatureState.paused ? " · 暂停" : " · 持续创造") +
+                $"\n神经元 {neurons} · 突触 {synapses} · 行为种类 {behaviors}/12" +
+                $"\n学习经历 {experiences} · 获得正向反馈 {rewarded}" +
                 $"\n皮肤代数 {skins} · 结构配方 {structures} · {dreamCreatureLastCreation}";
         }
     }
@@ -103,7 +126,8 @@ public sealed partial class EvolvingVoxelGame
             {
                 id = i,
                 morphology = morphology,
-                motions = DreamMotionEvolution.CreateDefault(morphology.seed)
+                motions = DreamMotionEvolution.CreateDefault(morphology.seed),
+                spatial = new DreamSpatialMemory()
             });
         }
         EnsureDreamCreatureRoot();
@@ -154,6 +178,7 @@ public sealed partial class EvolvingVoxelGame
             creature.Lineage.roomZ = room.Z;
             creature.Lineage.hasPosition = true;
             bool visible = DreamCreatureSeesPlayer(creature);
+            creature.Agent.LearningEnabled = !dreamCreatureState.paused;
             creature.RouteWait -= dt;
             while (creature.Waypoints.Count > 0 && DreamCreatureFlatDistance(position, creature.Waypoints.Peek()) < 0.08f)
                 creature.Waypoints.Dequeue();
@@ -167,12 +192,14 @@ public sealed partial class EvolvingVoxelGame
                 hasWaypoint = false;
             }
             creature.Agent.Tick(dt, waypoint, hasWaypoint, playerRoot.position, visible);
+            // Inspect after movement, before LastPosition advances, so room-entry
+            // rewards reflect actual travel rather than a zero-length old sample.
+            ObserveDreamCreatureEnvironment(creature, DreamCreatureRoomAt(creature.Agent.Position), visible, dt);
             DreamMonsterBehavior behavior = creature.Agent.CurrentBehavior;
             if (behavior != creature.LastBehavior)
             {
                 creature.LastBehavior = behavior;
-                if (behavior == DreamMonsterBehavior.Approach || behavior == DreamMonsterBehavior.Retreat ||
-                    behavior == DreamMonsterBehavior.Avoid || behavior == DreamMonsterBehavior.Explore)
+                if (DreamMotionEvolution.IsMovingBehavior(behavior))
                 {
                     // A behavior transition changes its route once, rather than replanning every frame.
                     creature.Waypoints.Clear();
@@ -217,6 +244,7 @@ public sealed partial class EvolvingVoxelGame
             body.transform.SetParent(dreamCreatureRoot, false);
             DreamMonsterAgent agent = body.AddComponent<DreamMonsterAgent>();
             agent.Initialize(lineage.morphology, lineage.motions, spawn, lineage.morphology.seed);
+            agent.LearningEnabled = !dreamCreatureState.paused;
             DreamCreatureRuntime creature = new DreamCreatureRuntime
                 { Lineage = lineage, Agent = agent, LastPosition = spawn, LastBehavior = agent.CurrentBehavior };
             dreamCreatures.Add(creature);
@@ -331,9 +359,16 @@ public sealed partial class EvolvingVoxelGame
         creature.RouteWait = 1.5f;
         Vector3 current = creature.Agent.transform.position;
         BackroomsTopology.Key from = DreamCreatureRoomAt(current);
-        BackroomsTopology.Key playerRoom = DreamCreatureRoomAt(playerRoot.position);
         CollectDreamCreatureLoadedRooms();
-        float playerDistance = DreamCreatureFlatDistance(current, playerRoot.position);
+        bool knowsObserver = seesPlayer;
+        Vector3 observer = current;
+        float observationAge = 0f;
+        if (seesPlayer) observer = playerRoot.position;
+        else knowsObserver = creature.Agent.TryGetRememberedObserver(out observer, out _, out observationAge);
+        BackroomsTopology.Key playerRoom = knowsObserver ? DreamCreatureRoomAt(observer) : default;
+        BackroomsTopology.Key searchRoom = playerRoom;
+        bool predictsExit = !seesPlayer && knowsObserver && TryPredictObservedPlayerExit(creature.Lineage, playerRoom, out searchRoom);
+        float playerDistance = knowsObserver ? DreamCreatureFlatDistance(current, observer) : float.PositiveInfinity;
         DreamMonsterBehavior behavior = creature.Agent.CurrentBehavior;
         if (behavior == DreamMonsterBehavior.Approach && playerDistance < 2.2f) return;
         int routeSeed = unchecked(creature.Lineage.morphology.seed ^ ++creature.RouteSequence * 397);
@@ -342,16 +377,29 @@ public sealed partial class EvolvingVoxelGame
         foreach (BackroomsTopology.Key candidate in dreamCreatureRoomScratch)
         {
             long manhattan = Math.Abs(candidate.X - from.X) + Math.Abs(candidate.Z - from.Z);
-            if (candidate.Equals(from) || candidate.Equals(playerRoom) || manhattan > 6) continue;
+            if (candidate.Equals(from) || (seesPlayer && candidate.Equals(playerRoom)) || manhattan > 6) continue;
             if (behavior == DreamMonsterBehavior.Avoid && creature.HasPreviousDestination && candidate.Equals(creature.PreviousDestination)) continue;
             Vector3 center = DreamCreatureRoomCenter(candidate);
-            float playerGap = DreamCreatureFlatDistance(center, playerRoot.position);
+            float playerGap = knowsObserver ? DreamCreatureFlatDistance(center, observer) : 10f;
             // Nearby beings move to other rooms instead of pinning the player in a doorway.
             double score = (BackroomsTopology.Hash(routeSeed, candidate.X, candidate.Z) % 10000) / 10000.0;
-            if (behavior == DreamMonsterBehavior.Retreat || playerDistance < 1.6f)
+            if (knowsObserver && (behavior == DreamMonsterBehavior.Retreat || playerDistance < 1.6f))
                 score += Math.Min(12f, playerGap) * 0.8f;
-            else if (behavior == DreamMonsterBehavior.Approach && seesPlayer && playerGap > 1.7f)
+            else if ((behavior == DreamMonsterBehavior.Approach || behavior == DreamMonsterBehavior.Stalk) && seesPlayer && playerGap > 1.7f)
                 score += 8f / (1f + playerGap);
+            else if (behavior == DreamMonsterBehavior.Circle && seesPlayer) {
+                // Room graph waypoints produce a lateral orbit without cutting through walls.
+                Vector3 radial = current - observer;
+                Vector3 tangent = new Vector3(-radial.z, 0f, radial.x).normalized;
+                score += Vector3.Dot((center - current).normalized, tangent) * 3f - Mathf.Abs(playerGap - 4f) * .45f;
+            } else if (behavior == DreamMonsterBehavior.Forage) score -= manhattan * .35f;
+            if (!seesPlayer && knowsObserver && (behavior == DreamMonsterBehavior.Approach ||
+                behavior == DreamMonsterBehavior.Stalk || behavior == DreamMonsterBehavior.Explore)) {
+                Vector3 searchTarget = predictsExit ? DreamCreatureRoomCenter(searchRoom) : observer;
+                score += 5f / (1f + DreamCreatureFlatDistance(center, searchTarget)) * Mathf.Clamp01(1f - observationAge / 8f);
+            }
+            if (behavior == DreamMonsterBehavior.Explore || behavior == DreamMonsterBehavior.Forage)
+                score += .8f / (1f + DreamRoomVisits(creature.Lineage.spatial, candidate));
             if (score > best) { best = score; destination = candidate; }
         }
         if (destination.Equals(from)) return;
@@ -421,18 +469,23 @@ public sealed partial class EvolvingVoxelGame
             int index = (start + i) % dreamCreatures.Count;
             DreamCreatureRuntime runtime = dreamCreatures[index];
             if (runtime.Agent == null) continue;
-            Vector3 position = runtime.Agent.transform.position;
-            Vector3 center = DreamCreatureRoomCenter(DreamCreatureRoomAt(position));
-            if (DreamCreatureFlatDistance(position, playerRoot.position) < DreamCreatureSafeEvolutionDistance ||
-                DreamCreatureFlatDistance(position, center) > 0.6f || !runtime.Agent.IsGrounded) continue;
+            // Every accepted vertex already fits the unchanged capsule at every pose.
+            // Grounding is sufficient: observers can now see evolution while the
+            // creature crosses a room, rather than only at a distant room center.
+            bool safeAppearance = runtime.Agent.IsGrounded;
             processed++;
             dreamCreatureState.nextEvolutionLineage = (index + 1) % dreamCreatures.Count;
             DreamCreatureLineage lineage = runtime.Lineage;
             lineage.motions = runtime.Agent.CaptureMotionLibrary();
             DreamMotionLibrary candidate = DreamMotionEvolution.Clone(lineage.motions);
             bool motionAccepted = DreamMotionEvolution.TryEvolve(candidate, unchecked(worldSeed ^ lineage.morphology.seed));
-            dreamCreatureState.morphologyTrials = DreamCreatureIncrement(dreamCreatureState.morphologyTrials);
-            DreamCreatureMorphology morphology = MutateDreamCreatureMorphology(lineage.morphology, dreamCreatureState.morphologyTrials);
+            // Neural circuits and actions continue evolving in motion or near the observer.
+            // Geometry stays inside the same validated collision envelope.
+            DreamCreatureMorphology morphology = CloneDreamCreatureMorphology(lineage.morphology);
+            if (safeAppearance) {
+                dreamCreatureState.morphologyTrials = DreamCreatureIncrement(dreamCreatureState.morphologyTrials);
+                morphology = MutateDreamCreatureMorphology(lineage.morphology, dreamCreatureState.morphologyTrials);
+            }
             // Agent validates all movement programs and its full body envelope before applying.
             if (runtime.Agent.ApplyEvolution(morphology, candidate))
             {
@@ -442,10 +495,11 @@ public sealed partial class EvolvingVoxelGame
                     dreamCreatureLastCreation = $"生物 {lineage.id + 1}：" + (newSkin ? "新皮肤 " : "") + (newBody ? "新结构" : "");
                 lineage.previousMorphology = CloneDreamCreatureMorphology(lineage.morphology);
                 lineage.previousMotions = DreamMotionEvolution.Clone(lineage.motions);
+                lineage.previousSpatial = CloneDreamSpatialMemory(lineage.spatial);
                 lineage.hasPrevious = true;
                 lineage.morphology = runtime.Agent.CaptureMorphology();
                 lineage.motions = runtime.Agent.CaptureMotionLibrary();
-                dreamCreatureState.morphologyAccepted = DreamCreatureIncrement(dreamCreatureState.morphologyAccepted);
+                if (safeAppearance) dreamCreatureState.morphologyAccepted = DreamCreatureIncrement(dreamCreatureState.morphologyAccepted);
             }
             else if (!motionAccepted)
             {
@@ -475,15 +529,22 @@ public sealed partial class EvolvingVoxelGame
             }
             lineage.morphology = CloneDreamCreatureMorphology(lineage.previousMorphology);
             lineage.motions = DreamMotionEvolution.Clone(lineage.previousMotions);
+            lineage.spatial = CloneDreamSpatialMemory(lineage.previousSpatial);
+            if (active != null) {
+                active.HasNavigationRoom = active.HasObservedRoom = false;
+                active.Waypoints.Clear();
+                active.RouteWait = 0f;
+            }
             lineage.previousMorphology = null;
             lineage.previousMotions = null;
+            lineage.previousSpatial = null;
             lineage.hasPrevious = false;
             changed = true;
         }
         if (changed)
         {
             dreamCreatureState.rollbacks = DreamCreatureIncrement(dreamCreatureState.rollbacks);
-            dreamCreatureState.paused = true;
+            DreamCreatureEvolutionPaused = true;
             MarkDirty();
         }
         return changed;
@@ -495,6 +556,8 @@ public sealed partial class EvolvingVoxelGame
         {
             if (creature.Agent != null) creature.Agent.ShiftOrigin(shift);
             creature.LastPosition -= shift;
+            creature.HasObservedRoom = false;
+            creature.HasNavigationRoom = false;
             Vector3[] waypoints = creature.Waypoints.ToArray();
             creature.Waypoints.Clear();
             foreach (Vector3 waypoint in waypoints) creature.Waypoints.Enqueue(waypoint - shift);
@@ -557,9 +620,11 @@ public sealed partial class EvolvingVoxelGame
                     id = lineage.id,
                     morphology = CloneDreamCreatureMorphology(lineage.morphology ?? CreateDreamCreatureMorphology(lineage.id)),
                     motions = DreamMotionEvolution.Clone(lineage.motions),
+                    spatial = CloneDreamSpatialMemory(lineage.spatial),
                     hasPrevious = lineage.hasPrevious && lineage.previousMorphology != null && lineage.previousMotions != null,
                     previousMorphology = lineage.hasPrevious && lineage.previousMorphology != null ? CloneDreamCreatureMorphology(lineage.previousMorphology) : null,
                     previousMotions = lineage.hasPrevious && lineage.previousMotions != null ? DreamMotionEvolution.Clone(lineage.previousMotions) : null,
+                    previousSpatial = lineage.hasPrevious ? CloneDreamSpatialMemory(lineage.previousSpatial) : null,
                     hasPosition = lineage.hasPosition && Math.Abs((double)lineage.roomX) < long.MaxValue / 8.0 && Math.Abs((double)lineage.roomZ) < long.MaxValue / 8.0,
                     roomX = lineage.roomX,
                     roomZ = lineage.roomZ
@@ -570,7 +635,8 @@ public sealed partial class EvolvingVoxelGame
         {
             if (seen.Contains(id)) continue;
             DreamCreatureMorphology morphology = CreateDreamCreatureMorphology(id);
-            copy.lineages.Add(new DreamCreatureLineage { id = id, morphology = morphology, motions = DreamMotionEvolution.CreateDefault(morphology.seed) });
+            copy.lineages.Add(new DreamCreatureLineage { id = id, morphology = morphology,
+                motions = DreamMotionEvolution.CreateDefault(morphology.seed), spatial = new DreamSpatialMemory() });
         }
         return copy;
     }
@@ -650,22 +716,31 @@ public sealed partial class EvolvingVoxelGame
     {
         DreamCreatureMorphology result = CloneDreamCreatureMorphology(source);
         var rng = new System.Random(unchecked(source.seed ^ trial * 7919));
-        float delta = (float)(rng.NextDouble() * 0.16 - 0.08);
-        switch (rng.Next(5))
+        // Each generation changes two proportions by a visible amount. Reflection
+        // at the bounds avoids clamping a proposal back to the unchanged silhouette.
+        int primary = rng.Next(4);
+        for (int change = 0; change < 2; change++)
         {
-            case 0: result.bodyRatio += delta; break;
-            case 1: result.limbRatio += delta; break;
-            case 2: result.headRatio += delta; break;
-            case 3: result.widthRatio += delta; break;
-            default:
-                result.pattern = (result.pattern + 1 + rng.Next(7)) % 8;
-                result.accentColor = Color.Lerp(result.accentColor, new Color((float)rng.NextDouble(), (float)rng.NextDouble(), (float)rng.NextDouble()), 0.12f);
-                break;
+            float delta = ((float)rng.NextDouble() * .09f + .11f) * (rng.Next(2) == 0 ? -1f : 1f);
+            switch ((primary + change) % 4) {
+                case 0: result.bodyRatio = DreamCreatureReflectRatio(result.bodyRatio, delta, 1.25f); break;
+                case 1: result.limbRatio = DreamCreatureReflectRatio(result.limbRatio, delta, 1.25f); break;
+                case 2: result.headRatio = DreamCreatureReflectRatio(result.headRatio, delta, 1.25f); break;
+                case 3: result.widthRatio = DreamCreatureReflectRatio(result.widthRatio, delta, 1.2f); break;
+            }
         }
+        result.pattern = (result.pattern + 1 + rng.Next(7)) % 8;
+        result.accentColor = Color.Lerp(result.accentColor, new Color((float)rng.NextDouble(), (float)rng.NextDouble(), (float)rng.NextDouble()), .3f);
         result.revision = DreamCreatureIncrement(result.revision);
         DreamSurfaceEvolution.TryEvolve(result.surface, unchecked(source.seed ^ trial * 271));
         DreamBodyPlanEvolution.TryEvolve(result.bodyPlan, unchecked(source.seed ^ trial * 619));
         return CloneDreamCreatureMorphology(result);
+    }
+
+    private static float DreamCreatureReflectRatio(float value, float delta, float maximum)
+    {
+        float proposed = value + delta;
+        return Mathf.Clamp(proposed < .75f || proposed > maximum ? value - delta : proposed, .75f, maximum);
     }
 
     private static bool DreamCreatureFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

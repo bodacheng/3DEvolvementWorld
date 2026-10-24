@@ -72,7 +72,8 @@ public sealed class AlbumDreamPhotoPixels
 
 public static class AlbumDreamAnalysis
 {
-    public const int MaximumPhotos = 12;
+    public const int MaximumPhotos = 64;
+    public const int MaximumCreatureSeeds = 12;
     public const int GridSize = 8;
     private const int SampleSize = 64;
     private const int HistogramSize = 512;
@@ -82,7 +83,7 @@ public static class AlbumDreamAnalysis
     public static AlbumDreamProfile Analyze(IReadOnlyList<AlbumDreamPhotoPixels> images, float distortion = 0.65f)
     {
         if (images == null || images.Count < 1 || images.Count > MaximumPhotos)
-            throw new ArgumentException("Choose between 1 and 12 photos.", nameof(images));
+            throw new ArgumentException("Choose between 1 and 64 photos.", nameof(images));
 
         long[] histogram = new long[HistogramSize];
         long[] red = new long[HistogramSize];
@@ -281,7 +282,7 @@ public static class AlbumDreamAnalysis
         var seeds = new List<AlbumCreatureSeed>();
         if (source == null) return seeds.ToArray();
         // Bound work even for malformed saved JSON or native output.
-        for (int i = 0; i < Math.Min(48, source.Length); i++)
+        for (int i = 0; i < Math.Min(MaximumPhotos * 4, source.Length); i++)
         {
             var seed = source[i];
             if (seed == null || !IsSubjectKind(seed.kind) || float.IsNaN(seed.confidence) ||
@@ -309,7 +310,7 @@ public static class AlbumDreamAnalysis
             if (!seen.Add(seeds[i].signature)) seeds.RemoveAt(i);
             else i++;
         }
-        if (seeds.Count > MaximumPhotos) seeds.RemoveRange(MaximumPhotos, seeds.Count - MaximumPhotos);
+        if (seeds.Count > MaximumCreatureSeeds) seeds.RemoveRange(MaximumCreatureSeeds, seeds.Count - MaximumCreatureSeeds);
         return seeds.ToArray();
     }
 

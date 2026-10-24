@@ -165,44 +165,6 @@ public sealed partial class EvolvingVoxelGame
         openAssetFetchInProgress = false;
     }
 
-    private void DrawOpenAssetReferencePanel()
-    {
-        float panelY = Mathf.Max(356f, Mathf.Min(650f, Screen.height - 262f));
-        Rect panelRect = new Rect(Screen.width - 284f, panelY, 268f, 246f);
-        Rect previewRect = new Rect(panelRect.x + 12f, panelRect.y + 70f, panelRect.width - 24f, 104f);
-        GUIStyle wrapStyle = compactWrapStyle ?? bodyStyle;
-
-        GUI.color = new Color(0f, 0f, 0f, 0.45f);
-        GUI.Box(panelRect, GUIContent.none);
-        GUI.color = Color.white;
-
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 10f, panelRect.width - 24f, 22f), "开源3D参考", titleStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 34f, 170f, 18f), $"状态 {openAssetSyncState}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 52f, 220f, 18f), $"域 {activeOpenAssetDomainLabel}", wrapStyle);
-
-        Rect refreshButtonRect = new Rect(panelRect.x + panelRect.width - 96f, panelRect.y + 28f, 84f, 24f);
-        GUI.enabled = !openAssetFetchInProgress;
-        if (GUI.Button(refreshButtonRect, openAssetFetchInProgress ? "同步中" : "刷新"))
-        {
-            BeginOpenAssetReferenceRefresh(true);
-        }
-
-        GUI.enabled = true;
-
-        if (openAssetPreviewTexture != null)
-        {
-            GUI.DrawTexture(previewRect, openAssetPreviewTexture, ScaleMode.ScaleAndCrop, true);
-        }
-        else
-        {
-            GUI.Box(previewRect, "等待开源3D模型参考");
-        }
-
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 180f, panelRect.width - 24f, 18f), $"模型 {activeOpenAssetId}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 198f, panelRect.width - 24f, 28f), activeOpenAssetTitle, wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 226f, panelRect.width - 24f, 18f), $"来源 {activeOpenAssetSource}", wrapStyle);
-    }
-
     private void ReleaseOpenAssetResources()
     {
         if (openAssetPreviewTexture != null)

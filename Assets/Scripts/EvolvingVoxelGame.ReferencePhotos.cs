@@ -311,48 +311,6 @@ public sealed partial class EvolvingVoxelGame
         referencePreviewTexture.filterMode = FilterMode.Bilinear;
     }
 
-    private void DrawReferencePhotoPanel()
-    {
-        Rect panelRect = new Rect(Screen.width - 284f, 56f, 268f, 292f);
-        Rect previewRect = new Rect(panelRect.x + 12f, panelRect.y + 64f, panelRect.width - 24f, 136f);
-        GUIStyle wrapStyle = compactWrapStyle ?? bodyStyle;
-
-        GUI.color = new Color(0f, 0f, 0f, 0.45f);
-        GUI.Box(panelRect, GUIContent.none);
-        GUI.color = Color.white;
-
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 10f, panelRect.width - 24f, 22f), "真实场景参考图", titleStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 34f, 150f, 20f), $"状态 {referenceSyncState}", wrapStyle);
-
-        Rect refreshButtonRect = new Rect(panelRect.x + panelRect.width - 96f, panelRect.y + 28f, 84f, 24f);
-        GUI.enabled = !referenceFetchInProgress;
-        if (GUI.Button(refreshButtonRect, referenceFetchInProgress ? "同步中" : "刷新"))
-        {
-            BeginReferencePhotoRefresh(true);
-        }
-
-        GUI.enabled = true;
-
-        if (referencePreviewTexture != null)
-        {
-            GUI.DrawTexture(previewRect, referencePreviewTexture, ScaleMode.ScaleAndCrop, true);
-        }
-        else
-        {
-            GUI.Box(previewRect, "等待联网参考图");
-        }
-
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 206f, panelRect.width - 24f, 18f), $"主题 {activeReferenceThemeLabel}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 224f, panelRect.width - 24f, 30f), activeReferenceTitle, wrapStyle);
-
-        string displayQuery = string.IsNullOrWhiteSpace(activeReferenceQuery)
-            ? "等待自动选择关键词"
-            : activeReferenceQuery.Replace(" filetype:bitmap", string.Empty);
-        string sourceState = string.IsNullOrWhiteSpace(activeReferenceUrl) ? "等待新图" : "Wikimedia Commons";
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 252f, panelRect.width - 24f, 18f), $"关键词 {displayQuery}", wrapStyle);
-        GUI.Label(new Rect(panelRect.x + 12f, panelRect.y + 270f, panelRect.width - 24f, 18f), $"来源 {sourceState}", wrapStyle);
-    }
-
     private bool TryApplyReferenceGuidedEvolution(out string message)
     {
         message = "演化：系统正在等待新的现实参考图。";

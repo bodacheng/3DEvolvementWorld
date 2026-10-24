@@ -38,6 +38,8 @@ public static class WorldGenerationValidation
             EvolvingVoxelGame.ValidateAlbumDreamAlgorithms();
             EvolvingVoxelGame.ValidateAlbumSubjectAlgorithms();
             DreamMotionChecks.ValidateAlgorithms();
+            DreamNeuralChecks.ValidateAlgorithms();
+            DreamLearningChecks.ValidateAlgorithms();
             DreamSurfaceChecks.ValidateAlgorithms();
             DreamBodyCreationChecks.ValidateAlgorithms();
             EvolvingVoxelGame.ValidateDreamSceneCreationAlgorithms();
@@ -124,6 +126,8 @@ public static class WorldGenerationValidation
             else if (stage == 39)
             {
                 DreamMotionChecks.ValidateRuntime();
+                DreamNeuralChecks.ValidateRuntime();
+                DreamLearningChecks.ValidateRuntime();
                 DreamBodyCreationChecks.ValidateRuntime();
                 world.ValidateDreamCreatureRuntime();
                 SessionState.SetInt(StageKey, 40);
@@ -134,6 +138,8 @@ public static class WorldGenerationValidation
                 DreamBodyCreationChecks.ValidateCleanup();
                 world.ValidateDreamCreationIntegration();
                 world.ValidateDreamSceneCreationRuntime();
+                world.ValidateWorldUIRuntime();
+                MobileControlChecks.ValidateRuntime();
                 SessionState.SetInt(StageKey, 41);
                 nextCheck = EditorApplication.timeSinceStartup + 0.5;
             }
@@ -145,6 +151,7 @@ public static class WorldGenerationValidation
                     CaptureView("dream-creatures.png");
                     world.PrepareDreamSceneCreationValidationView();
                     CaptureView("dream-scene-creation.png");
+                    world.CaptureWorldUIValidationViews(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
                 }
                 world.ValidateAlbumDreamCleanup();
                 Finish(null);

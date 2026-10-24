@@ -1,16 +1,20 @@
 package com.albumdream.photos;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.util.Base64;
 
 import org.json.JSONObject;
@@ -36,10 +40,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-/** System-selected images only. No library enumeration, persisted grants, files, or network APIs. */
+/** Explicitly selected album folder or image collection. No broad storage or persisted grants. */
 public final class AlbumDreamPhotoPicker extends Activity {
     private static final int PICK_PHOTOS = 6839;
-    private static final int MAX_PHOTOS = 12;
+    private static final int PICK_ALBUM = 6840;
+    private static final int MAX_PHOTOS = 64;
     private static final int THUMBNAIL_EDGE = 128;
     private static final long MAX_IMAGE_BYTES = 32L * 1024 * 1024;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -51,10 +56,14 @@ public final class AlbumDreamPhotoPicker extends Activity {
     private String receiver;
     private String requestId;
     private int maxPhotos;
+    private int collectionTotal;
     private volatile boolean stopped;
     private boolean terminal;
     private boolean processing;
+    private boolean pickerLaunched;
+    private AlertDialog sourceChooser;
     private volatile InputStream activeStream;
+    private volatile CancellationSignal folderQuery;
     private ImageLabeler subjectLabeler;
     private boolean subjectInferenceTimedOut;
     private final Runnable timeout = () -> finishRequest("error", "照片处理超时，请选择本地可用的照片后重试。");
@@ -89,6 +98,7 @@ public final class AlbumDreamPhotoPicker extends Activity {
             if (picker != null) {
                 // The launched system document activity belongs to this request.
                 try { picker.finishActivity(PICK_PHOTOS); } catch (Exception ignored) { }
+                try { picker.finishActivity(PICK_ALBUM); } catch (Exception ignored) { }
                 picker.finishRequest("cancel", null);
             } else {
                 String receiver = activeReceiver;
@@ -111,15 +121,32 @@ public final class AlbumDreamPhotoPicker extends Activity {
             return;
         }
         active = new WeakReference<>(this);
-        if (state != null && state.getBoolean("launched", false)) return;
+        pickerLaunched = state != null && state.getBoolean("launched", false);
+        if (pickerLaunched) return;
+        sourceChooser = new AlertDialog.Builder(this)
+                .setTitle("选择相册来源")
+                .setMessage("选择一个相册文件夹，自动合并其中的图片。超过 64 张时均匀抽样；也可从系统相册多选一组照片。")
+                .setPositiveButton("选择相册文件夹", (dialog, which) -> launchPicker(true))
+                .setNeutralButton("从系统相册多选", (dialog, which) -> launchPicker(false))
+                .setNegativeButton("取消", (dialog, which) -> finishRequest("cancel", null))
+                .setOnCancelListener(dialog -> finishRequest("cancel", null))
+                .show();
+    }
+
+    private void launchPicker(boolean albumFolder) {
+        if (stopped) return;
+        sourceChooser = null;
         try {
-            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            picker.addCategory(Intent.CATEGORY_OPENABLE);
-            picker.setType("image/*");
-            picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, maxPhotos > 1);
+            Intent picker = new Intent(albumFolder ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+            if (!albumFolder) {
+                picker.addCategory(Intent.CATEGORY_OPENABLE);
+                picker.setType("image/*");
+                picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
             picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
             picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivityForResult(picker, PICK_PHOTOS);
+            pickerLaunched = true;
+            startActivityForResult(picker, albumFolder ? PICK_ALBUM : PICK_PHOTOS);
         } catch (SecurityException ignored) {
             finishRequest("denied", "系统未允许选择照片。");
         } catch (Exception ignored) {
@@ -128,34 +155,111 @@ public final class AlbumDreamPhotoPicker extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putBoolean("launched", true);
+        state.putBoolean("launched", pickerLaunched);
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != PICK_PHOTOS || stopped) return;
+        if ((requestCode != PICK_PHOTOS && requestCode != PICK_ALBUM) || stopped) return;
+        pickerLaunched = false;
         if (resultCode != RESULT_OK || data == null) {
             finishRequest("cancel", null);
+            return;
+        }
+        if (requestCode == PICK_ALBUM) {
+            Uri tree = data.getData();
+            if (tree == null || !"content".equals(tree.getScheme()) || !DocumentsContract.isTreeUri(tree)) {
+                finishRequest("error", "请选择包含照片的相册文件夹。");
+                return;
+            }
+            processing = true;
+            MAIN.postDelayed(timeout, 60000);
+            Thread worker = new Thread(() -> readAlbumFolder(tree), "AlbumDreamFolderImport");
+            worker.setDaemon(true);
+            worker.start();
             return;
         }
         LinkedHashSet<Uri> selected = new LinkedHashSet<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
-            for (int i = 0; i < clip.getItemCount() && selected.size() < maxPhotos; i++) {
-                Uri uri = clip.getItemAt(i).getUri();
+            collectionTotal = clip.getItemCount();
+            int sampleCount = Math.min(collectionTotal, maxPhotos);
+            for (int i = 0; i < sampleCount; i++) {
+                int index = sampleCount <= 1 ? 0 : (int) ((long) i * (collectionTotal - 1) / (sampleCount - 1));
+                Uri uri = clip.getItemAt(index).getUri();
                 if (uri != null && "content".equals(uri.getScheme())) selected.add(uri);
             }
         } else if (data.getData() != null && "content".equals(data.getData().getScheme())) {
             selected.add(data.getData());
+            collectionTotal = 1;
         }
-        if (selected.isEmpty()) {
-            finishRequest("error", "没有可以读取的所选照片。");
+        if (selected.size() < 2) {
+            finishRequest("error", "请多选至少两张可用照片，组成用于生成世界的相册集合。");
             return;
         }
-        // No takePersistableUriPermission: a future session requires a fresh user selection.
-        List<Uri> photos = new ArrayList<>(selected);
+        startPhotoImport(new ArrayList<>(selected));
+    }
+
+    private static final class AlbumDocument {
+        final String id, name;
+        AlbumDocument(String id, String name) { this.id = id; this.name = name; }
+    }
+
+    // SAF grants only this chosen tree. Read direct children, never recurse into
+    // other albums. A cancellable query and bounded list keep provider work finite.
+    private void readAlbumFolder(Uri tree) {
+        CancellationSignal signal = new CancellationSignal();
+        folderQuery = signal;
+        try {
+            if (stopped) return;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            String[] columns = { DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE };
+            List<AlbumDocument> documents = new ArrayList<>();
+            try (Cursor cursor = getContentResolver().query(children, columns, null, null, null, signal)) {
+                if (cursor == null) throw new IOException("Album unavailable");
+                int scanned = 0;
+                while (!stopped && cursor.moveToNext()) {
+                    if (++scanned > 100000) throw new IOException("Album listing exceeds budget");
+                    String mime = cursor.getString(2), id = cursor.getString(0), name = cursor.getString(1);
+                    if (id != null && mime != null && mime.startsWith("image/"))
+                        documents.add(new AlbumDocument(id, name == null ? "" : name));
+                }
+            }
+            if (stopped) return;
+            documents.sort((a, b) -> { int order = a.name.compareTo(b.name); return order != 0 ? order : a.id.compareTo(b.id); });
+            final int total = documents.size();
+            int planned = Math.min(total, maxPhotos);
+            List<Uri> photos = new ArrayList<>(planned);
+            for (int i = 0; i < planned; i++) {
+                int index = planned <= 1 ? 0 : (int) ((long) i * (total - 1) / (planned - 1));
+                photos.add(DocumentsContract.buildDocumentUriUsingTree(tree, documents.get(index).id));
+            }
+            documents.clear();
+            MAIN.post(() -> {
+                if (stopped) { photos.clear(); return; }
+                collectionTotal = total;
+                startPhotoImport(photos);
+            });
+        } catch (SecurityException ignored) {
+            MAIN.post(() -> { if (!stopped) finishRequest("denied", "未获准读取所选相册文件夹。"); });
+        } catch (Exception ignored) {
+            MAIN.post(() -> { if (!stopped) finishRequest("error", "无法读取这个相册文件夹，请选择本地图片文件夹或使用多选入口。"); });
+        } finally { if (folderQuery == signal) folderQuery = null; }
+    }
+
+    private void startPhotoImport(List<Uri> photos) {
+        if (stopped) { photos.clear(); return; }
+        if (photos.size() < 2) {
+            photos.clear();
+            finishRequest("error", "相册内至少需要两张可用图片；请直接选择存放图片的文件夹。");
+            return;
+        }
+        // No takePersistableUriPermission: a future session requires a fresh selection.
         processing = true;
+        send(receiver, requestId, "collection", null, null, null, collectionTotal, photos.size(), 0);
+        MAIN.removeCallbacks(timeout);
         MAIN.postDelayed(timeout, 60000);
         Thread worker = new Thread(() -> importPhotos(photos), "AlbumDreamThumbnailImport");
         worker.setDaemon(true);
@@ -165,6 +269,8 @@ public final class AlbumDreamPhotoPicker extends Activity {
     private void importPhotos(List<Uri> photos) {
         int imported = 0;
         int denied = 0;
+        int processed = 0;
+        final int planned = photos.size();
         try {
             subjectLabeler = ImageLabeling.getClient(new ImageLabelerOptions.Builder().setConfidenceThreshold(0.75f).build());
         } catch (Exception | LinkageError ignored) { /* Unknown subjects are a valid fallback. */ }
@@ -183,6 +289,13 @@ public final class AlbumDreamPhotoPicker extends Activity {
             } catch (Exception | OutOfMemoryError ignored) {
                 // Only a generic completion message is exposed; never log a path, URI, or pixels.
             }
+            final int completed = ++processed;
+            MAIN.post(() -> {
+                if (stopped) return;
+                MAIN.removeCallbacks(timeout);
+                MAIN.postDelayed(timeout, 60000);
+                send(receiver, requestId, "progress", null, null, null, collectionTotal, planned, completed);
+            });
         }
         if (subjectLabeler != null) { subjectLabeler.close(); subjectLabeler = null; }
         final int count = imported;
@@ -343,11 +456,17 @@ public final class AlbumDreamPhotoPicker extends Activity {
         terminal = true;
         stopped = true;
         MAIN.removeCallbacks(timeout);
+        if (sourceChooser != null) { sourceChooser.dismiss(); sourceChooser = null; }
         InputStream pending = activeStream;
+        CancellationSignal query = folderQuery;
         activeStream = null;
-        if (pending != null) {
+        folderQuery = null;
+        if (pending != null || query != null) {
             // Closing an outstanding provider stream can block; keep that work off the UI thread.
-            Thread closer = new Thread(() -> { try { pending.close(); } catch (IOException ignored) { } }, "AlbumDreamClose");
+            Thread closer = new Thread(() -> {
+                if (query != null) query.cancel();
+                if (pending != null) try { pending.close(); } catch (IOException ignored) { }
+            }, "AlbumDreamClose");
             closer.setDaemon(true);
             closer.start();
         }
@@ -371,11 +490,18 @@ public final class AlbumDreamPhotoPicker extends Activity {
     }
 
     private static void send(String receiver, String requestId, String kind, String image, String message, JSONArray subjects) {
+        send(receiver, requestId, kind, image, message, subjects, 0, 0, 0);
+    }
+
+    private static void send(String receiver, String requestId, String kind, String image, String message, JSONArray subjects, int total, int selected, int processed) {
         if (receiver == null || requestId == null) return;
         try {
             JSONObject payload = new JSONObject();
             payload.put("requestId", requestId);
             payload.put("kind", kind);
+            payload.put("total", total);
+            payload.put("selected", selected);
+            payload.put("processed", processed);
             if (image != null) payload.put("image", image);
             if (subjects != null) payload.put("subjects", subjects);
             if (message != null) payload.put("message", message);

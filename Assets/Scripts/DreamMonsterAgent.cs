@@ -5,7 +5,7 @@ using UnityEngine;
 // Kinematic capsule locomotion with contact-anchored procedural feet. The root is moved only
 // by CharacterController.Move (except explicit world-origin rebasing). This is not a ragdoll
 // or a learned physics simulator: proposals and live joints obey conservative local bounds.
-public sealed class DreamMonsterAgent : MonoBehaviour
+public sealed partial class DreamMonsterAgent : MonoBehaviour
 {
     private sealed class Leg
     {
@@ -31,8 +31,12 @@ public sealed class DreamMonsterAgent : MonoBehaviour
     private float verticalVelocity, actionTime, behaviorTime, gaitPhase, turnVelocity;
     private float headYaw, headPitch, bodyLean, armSweep, crouch;
     private float headYawVelocity, headPitchVelocity, bodyLeanVelocity, armVelocity, crouchVelocity;
-    private float stuckTime, previousSpeed, gaitBlend;
-    private int choiceSequence;
+    private float stuckTime, previousSpeed, gaitBlend, neuralTime, sensoryPhase;
+    private float evolutionPulseTime;
+    public const float LearningObservationInterval = .75f;
+    private const float EvolutionPulseDuration = 1.4f;
+    private readonly float[] neuralSums = new float[DreamNeuralEvolution.MaximumNeurons];
+    private DreamNeuralSenses neuralSenses;
     private bool initialized;
     private readonly RaycastHit[] sweepHits = new RaycastHit[16];
 
@@ -55,6 +59,15 @@ public sealed class DreamMonsterAgent : MonoBehaviour
     public Texture2D SurfaceTexture => generatedSurface;
     public int BodyPlanSignature => bodyPlanSignature;
     public int GeneratedDetailCount { get; private set; }
+    public int NeuralSignature => DreamNeuralEvolution.Signature(library?.brain);
+    public int NeuronCount => library?.brain?.neurons.Count ?? 0;
+    public int SynapseCount => library?.brain?.synapses.Count ?? 0;
+    public Vector4 NeuralMotorOutput => library?.brain == null ? Vector4.zero : new Vector4(
+        DreamNeuralEvolution.Motor(library.brain, 0), DreamNeuralEvolution.Motor(library.brain, 1),
+        DreamNeuralEvolution.Motor(library.brain, 2), DreamNeuralEvolution.Motor(library.brain, 3));
+    public Vector4 AppliedMotorOutput => library?.brain == null ? Vector4.zero : new Vector4(
+        MotorResponse(0), MotorResponse(1), MotorResponse(2), MotorResponse(3));
+    public float EvolutionPulse => Mathf.Max(0f, Mathf.Sin(Mathf.PI * Mathf.Clamp01(evolutionPulseTime / EvolutionPulseDuration)));
 
     public void Initialize(DreamCreatureMorphology phenotype, DreamMotionLibrary motion, Vector3 spawn, int seed)
     {
@@ -97,6 +110,8 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         // Reject an invalid proposal before sanitization can hide it as an absent old-save field.
         if (phenotype.bodyPlan != null && (!DreamBodyPlanEvolution.IsValid(phenotype.bodyPlan) || phenotype.bodyPlan.kind != phenotype.kind)) return false;
         if (phenotype.surface != null && !DreamSurfaceEvolution.IsValid(phenotype.surface)) return false;
+        if (motion.brain != null && !DreamNeuralEvolution.IsValid(motion.brain)) return false;
+        if (motion.learning != null && !DreamExperienceLearning.IsValid(motion.learning)) return false;
         DreamCreatureMorphology candidate = DreamCreatureMorphology.Sanitize(phenotype);
         candidate.bodyPlan = candidate.bodyPlan ?? DreamBodyPlanEvolution.Clone(morphology.bodyPlan);
         candidate.surface = candidate.surface ?? DreamSurfaceEvolution.Clone(morphology.surface);
@@ -105,11 +120,15 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         if (motion.actions == null || motion.actions.Count < 7 || motion.actions.Count > DreamMotionEvolution.MaximumActions) return false;
         foreach (DreamMotionGenome candidateAction in motion.actions)
             if (!DreamMotionEvolution.IsValid(candidateAction)) return false;
+        bool appearanceChanged = DreamSurfaceEvolution.Signature(candidate.surface) != surfaceSignature ||
+            DreamBodyPlanEvolution.Signature(candidate.bodyPlan) != bodyPlanSignature;
         RefreshCreatedAppearance(candidate);
+        if (appearanceChanged) evolutionPulseTime = EvolutionPulseDuration;
         morphology = candidate;
         library = DreamMotionEvolution.Clone(motion);
+        DiscardLearningInterval();
         // The active pose finishes its transition. Newly accepted actions enter subsequent choices.
-        behaviorTime = Mathf.Min(behaviorTime, 1.25f);
+        behaviorTime = Mathf.Min(behaviorTime, .8f);
         return true;
     }
 
@@ -117,36 +136,39 @@ public sealed class DreamMonsterAgent : MonoBehaviour
     {
         if (!initialized || !controller.enabled || !gameObject.activeInHierarchy || deltaTime <= 0f) return;
         float dt = Mathf.Min(deltaTime, .05f); // bounded integration; stalls never create large physics steps.
-        UpdateMorphology(Mathf.Min(1f, dt * .6f));
+        evolutionPulseTime = Mathf.Max(0f, evolutionPulseTime - dt);
+        UpdateMorphology(Mathf.Min(1f, dt * 2.4f));
         behaviorTime -= dt;
-        float observerDistance = Vector3.ProjectOnPlane(observer - transform.position, Vector3.up).magnitude;
-        if (behaviorTime <= 0f) {
-            DreamMonsterBehavior next;
-            float roll = (float)random.NextDouble();
-            if (stuckTime > .7f) next = DreamMonsterBehavior.Avoid;
-            else if (observerVisible && observerDistance < 1.35f) next = DreamMonsterBehavior.Retreat;
-            else if (observerVisible && roll < library.curiosity * .6f) next = DreamMonsterBehavior.Approach;
-            else if (roll < .15f + library.caution * .15f) next = DreamMonsterBehavior.Listen;
-            else if (roll < .40f) next = DreamMonsterBehavior.Inspect;
-            else if (roll < .52f) next = DreamMonsterBehavior.Pause;
-            else next = DreamMonsterBehavior.Explore;
-            ChooseAction(next);
+        sensoryPhase = Mathf.Repeat(sensoryPhase + dt * .4f, Mathf.PI * 2f);
+        UpdateLearningPerception(dt, observer, observerVisible, hasWaypoint);
+        neuralSenses = DreamExperienceLearning.ToSenses(LatestLearningObservation);
+        neuralTime -= dt;
+        if (neuralTime <= 0f) {
+            DreamNeuralEvolution.Step(library.brain, neuralSenses, neuralSums);
+            neuralTime += .1f;
         }
+        // Finish on the next tick so post-movement room-entry feedback belongs
+        // to the same action interval that actually crossed the doorway.
+        if (behaviorTime <= 0f || learningIntervalTime >= LearningObservationInterval)
+            CompleteLearningInterval(LatestLearningObservation);
+        if (behaviorTime <= 0f) {
+            ChooseAction(DreamExperienceLearning.SelectBehavior(library, LatestLearningObservation, (float)random.NextDouble()));
+        }
+        BeginLearningInterval();
+        Vector3 previousPosition = transform.position;
+        int previousCollisionStops = CollisionStops;
         actionTime += dt;
         MoveRoot(dt, waypoint, hasWaypoint);
+        RecordLearningOutcome(dt, previousPosition, previousCollisionStops, waypoint, hasWaypoint, observerVisible);
         PoseRig(dt);
     }
 
     private void ChooseAction(DreamMonsterBehavior behavior)
     {
         CurrentBehavior = behavior;
-        var choices = new List<DreamMotionGenome>();
-        foreach (DreamMotionGenome candidate in library.actions)
-            if (candidate.behavior == behavior) choices.Add(candidate);
-        if (choices.Count == 0) choices.Add(library.actions[0]);
-        // Cycle through behavior variants with a seed offset. Every accepted variant has a chance
-        // to run; the richer library is used by the live agent, not just listed in the HUD.
-        action = choices[(choiceSequence++ + random.Next(choices.Count)) % choices.Count];
+        // Outcomes decide which motion variants survive and run more often; a small
+        // exploration budget still gives new, physically validated variants a trial.
+        action = DreamExperienceLearning.SelectMotion(library, behavior, LatestLearningObservation, (float)random.NextDouble());
         actionTime = 0f;
         behaviorTime = action.holdSeconds;
         library.actionsPerformed = Math.Min(int.MaxValue - 1, library.actionsPerformed + 1);
@@ -166,9 +188,12 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         IsGrounded = supported || controller.isGrounded;
         Vector3 offset = waypoint - from; offset.y = 0f;
         float distance = offset.magnitude;
-        bool movingBehavior = CurrentBehavior == DreamMonsterBehavior.Explore || CurrentBehavior == DreamMonsterBehavior.Approach ||
-            CurrentBehavior == DreamMonsterBehavior.Retreat || CurrentBehavior == DreamMonsterBehavior.Avoid;
+        bool movingBehavior = DreamMotionEvolution.IsMovingBehavior(CurrentBehavior);
         float desiredSpeed = hasWaypoint && movingBehavior && supported && distance > .035f ? action.speed : 0f;
+        // Neural motor output only scales down a validated gait; it cannot raise its speed limit.
+        desiredSpeed *= Mathf.Lerp(.72f, 1f, (MotorResponse(3) + 1f) * .5f);
+        if (CurrentBehavior == DreamMonsterBehavior.Stalk) desiredSpeed *= .65f;
+        if (CurrentBehavior == DreamMonsterBehavior.Forage) desiredSpeed *= .8f;
         // Slow before turns: planted contacts stay close enough to the articulated legs.
         if (desiredSpeed > 0f) {
             float angle = Vector3.SignedAngle(transform.forward, offset, Vector3.up);
@@ -224,13 +249,14 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         transform.position -= delta;
         controller.enabled = enabled;
         foreach (Leg leg in legs) { leg.anchor -= delta; leg.start -= delta; leg.target -= delta; }
+        ShiftLearningOrigin(delta);
     }
 
     private void BuildRig()
     {
         Material template = WorldAssets.GetLitTemplate();
         bodyMaterial = new Material(template);
-        accentMaterial = new Material(template);
+        accentMaterial = new Material(WorldAssets.GetLitTemplate(true));
         darkMaterial = new Material(template);
         bodyMaterial.name = "Dream creature / local photo palette";
         accentMaterial.name = "Dream creature / markings";
@@ -306,11 +332,23 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         bodyMaterial.color = Color.white; accentMaterial.color = Color.white;
         if (bodyMaterial.HasProperty("_BaseColor")) bodyMaterial.SetColor("_BaseColor", Color.white);
         if (accentMaterial.HasProperty("_BaseColor")) accentMaterial.SetColor("_BaseColor", Color.white);
+        // A short pulse makes the accepted surface/shape transition readable even
+        // in the backrooms' dim lighting, without adding renderers or colliders.
+        if (accentMaterial.HasProperty("_EmissionColor")) {
+            accentMaterial.SetColor("_EmissionColor", displayed.accentColor * EvolutionPulse * .85f);
+        }
     }
 
     private void PoseRig(float dt)
     {
         DreamMotionSample pose = DreamMotionEvolution.Evaluate(action, actionTime);
+        pose.headYaw = Mathf.Clamp(pose.headYaw + MotorResponse(0) * 12f, -38f, 38f);
+        pose.headPitch = Mathf.Clamp(pose.headPitch + MotorResponse(1) * 8f, -20f, 26f);
+        pose.armSweep = Mathf.Clamp(pose.armSweep + MotorResponse(2) * 10f, -24f, 24f);
+        if (CurrentBehavior == DreamMonsterBehavior.Observe) pose.headYaw = Mathf.Clamp(neuralSenses.bearing * 38f, -38f, 38f);
+        if (CurrentBehavior == DreamMonsterBehavior.Forage) { pose.headPitch = Mathf.Max(14f, pose.headPitch); pose.crouch = Mathf.Max(.035f, pose.crouch); }
+        if (CurrentBehavior == DreamMonsterBehavior.Stalk) pose.crouch = Mathf.Max(.045f, pose.crouch);
+        if (CurrentBehavior == DreamMonsterBehavior.Display) pose.armSweep = Mathf.Sin(actionTime * 1.3f) * 20f;
         if (dt > 0f) {
             Joint(ref headYaw, ref headYawVelocity, pose.headYaw, 75f, 240f, dt);
             Joint(ref headPitch, ref headPitchVelocity, pose.headPitch, 60f, 220f, dt);
@@ -358,6 +396,8 @@ public sealed class DreamMonsterAgent : MonoBehaviour
         arm.localScale = bird ? new Vector3(.065f, .11f, .10f) : new Vector3(.042f, .14f * displayed.limbRatio, .042f);
         arm.localRotation = Quaternion.Euler(swing, 0f, side * (bird ? 4f : -2f));
     }
+
+    private float MotorResponse(int channel) => DreamMotionEvolution.MotorResponse(action, library.brain, neuralSenses, channel);
 
     private void AnimateFoot(Leg leg, int index, float dt)
     {
@@ -443,7 +483,7 @@ public sealed class DreamMonsterAgent : MonoBehaviour
     {
         int newSurfaceSignature = DreamSurfaceEvolution.Signature(candidate.surface);
         if (generatedSurface == null || newSurfaceSignature != surfaceSignature) {
-            Texture2D replacement = DreamSurfaceEvolution.CreateTexture(candidate.surface, 128);
+            Texture2D replacement = DreamSurfaceEvolution.CreateTexture(candidate.surface, DreamSurfaceEvolution.TextureSize(candidate.surface));
             replacement.name = "Dream creature generated surface / " + newSurfaceSignature;
             BindSurface(bodyMaterial, replacement); BindSurface(accentMaterial, replacement);
             Texture2D previous = generatedSurface;
