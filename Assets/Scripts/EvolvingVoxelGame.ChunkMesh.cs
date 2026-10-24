@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -20,42 +19,8 @@ public sealed partial class EvolvingVoxelGame
     {
         public readonly List<Vector3> Vertices = new();
         public readonly List<int> Triangles = new();
-    }
-
-    private readonly struct VertexKey : IEquatable<VertexKey>
-    {
-        public readonly int X;
-        public readonly int Y;
-        public readonly int Z;
-
-        public VertexKey(Vector3 value)
-        {
-            const float Quantize = 10000f;
-            X = Mathf.RoundToInt(value.x * Quantize);
-            Y = Mathf.RoundToInt(value.y * Quantize);
-            Z = Mathf.RoundToInt(value.z * Quantize);
-        }
-
-        public bool Equals(VertexKey other)
-        {
-            return X == other.X && Y == other.Y && Z == other.Z;
-        }
-
-        public override bool Equals(object obj)
-        {
-            return obj is VertexKey other && Equals(other);
-        }
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                int hash = X;
-                hash = (hash * 397) ^ Y;
-                hash = (hash * 397) ^ Z;
-                return hash;
-            }
-        }
+        public readonly List<Vector3> Normals = new();
+        public readonly List<Vector2> Uvs = new();
     }
 
     private static readonly Vector3Int[] FaceNeighborOffsets =
@@ -214,6 +179,13 @@ public sealed partial class EvolvingVoxelGame
                         continue;
                     }
 
+                    if (block.Type == VoxelBlockType.Bloom)
+                    {
+                        AddFlowerGeometry(renderBuffers, coordinates, minX, minZ);
+                        hasRenderGeometry = true;
+                        continue;
+                    }
+
                     for (int faceIndex = 0; faceIndex < FaceNeighborOffsets.Length; faceIndex++)
                     {
                         Vector3Int neighborPosition = coordinates + FaceNeighborOffsets[faceIndex];
@@ -233,7 +205,7 @@ public sealed partial class EvolvingVoxelGame
 
                         if (block.IsSolid && ShouldCreateColliderFace(neighborPosition))
                         {
-                            AddFace(colliderBuffers, coordinates, block.Type, faceIndex, minX, minZ, false);
+                            AddFace(colliderBuffers, coordinates, block.Type, faceIndex, minX, minZ, true);
                             hasColliderGeometry = true;
                         }
                     }
@@ -250,7 +222,7 @@ public sealed partial class EvolvingVoxelGame
         VoxelChunkRenderer chunkRenderer = GetOrCreateChunkRenderer(chunkKey, minX, minZ);
         foreach (KeyValuePair<VoxelBlockType, ChunkMeshBuffers> entry in renderBuffers)
         {
-            ApplyChunkSurfaceMesh(chunkRenderer, entry.Key, BuildMesh(entry.Value, $"Chunk_{chunkKey.x}_{chunkKey.y}_{entry.Key}", ShouldSmoothVisualMesh(entry.Key)));
+            ApplyChunkSurfaceMesh(chunkRenderer, entry.Key, BuildMesh(entry.Value, $"Chunk_{chunkKey.x}_{chunkKey.y}_{entry.Key}", true));
         }
 
         foreach (KeyValuePair<VoxelBlockType, MeshFilter> entry in chunkRenderer.Filters)
@@ -299,6 +271,7 @@ public sealed partial class EvolvingVoxelGame
             filter = surfaceObject.AddComponent<MeshFilter>();
             MeshRenderer renderer = surfaceObject.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = GetSharedMaterial(type);
+            EnsurePrecisionMaterial(type, renderer.sharedMaterial);
             renderer.shadowCastingMode = type == VoxelBlockType.Water || type == VoxelBlockType.Bloom
                 ? ShadowCastingMode.Off
                 : ShadowCastingMode.On;
@@ -398,7 +371,7 @@ public sealed partial class EvolvingVoxelGame
         return !blocks.TryGetValue(neighborPosition, out VoxelBlock neighbor) || !neighbor.IsSolid;
     }
 
-    private void AddFace(ChunkMeshBuffers buffers, Vector3Int coordinates, VoxelBlockType type, int faceIndex, int chunkMinX, int chunkMinZ, bool doubleSided)
+    private void AddFace(ChunkMeshBuffers buffers, Vector3Int coordinates, VoxelBlockType type, int faceIndex, int chunkMinX, int chunkMinZ, bool colliderOnly)
     {
         Vector3 scale = Vector3.Scale(GetBlockScale(type), Vector3.one * BlockSize);
         Vector3 center = new Vector3(
@@ -409,88 +382,67 @@ public sealed partial class EvolvingVoxelGame
         int vertexStart = buffers.Vertices.Count;
         for (int i = 0; i < 4; i++)
         {
-            buffers.Vertices.Add(center + Vector3.Scale(FaceVertexOffsets[faceIndex, i], scale));
+            Vector3 offset = FaceVertexOffsets[faceIndex, i];
+            buffers.Vertices.Add(center + Vector3.Scale(offset, scale));
+            if (!colliderOnly)
+            {
+                // Keep normals at material and chunk boundaries identical. Welding
+                // every coincident vertex rounded masonry and left lighting seams.
+                buffers.Normals.Add(FaceNeighborOffsets[faceIndex]);
+                Vector3 gridVertex = (Vector3)coordinates + offset;
+                buffers.Uvs.Add(GetWorldAlignedFaceUv(gridVertex, faceIndex));
+            }
         }
 
-        buffers.Triangles.Add(vertexStart + 0);
-        buffers.Triangles.Add(vertexStart + 1);
-        buffers.Triangles.Add(vertexStart + 2);
-        buffers.Triangles.Add(vertexStart + 0);
-        buffers.Triangles.Add(vertexStart + 2);
-        buffers.Triangles.Add(vertexStart + 3);
-
-        if (!doubleSided)
-        {
-            return;
-        }
-
-        buffers.Triangles.Add(vertexStart + 0);
-        buffers.Triangles.Add(vertexStart + 2);
-        buffers.Triangles.Add(vertexStart + 1);
-        buffers.Triangles.Add(vertexStart + 0);
-        buffers.Triangles.Add(vertexStart + 3);
-        buffers.Triangles.Add(vertexStart + 2);
+        AddQuadTriangles(buffers, vertexStart);
     }
 
-    private static bool ShouldSmoothVisualMesh(VoxelBlockType type)
+    private static Vector2 GetWorldAlignedFaceUv(Vector3 position, int faceIndex)
     {
-        return type != VoxelBlockType.Water && type != VoxelBlockType.Bloom;
+        // Global voxel coordinates make mortar, strata and grain continue across
+        // chunks, including negative coordinates. One tile is one voxel wide.
+        switch (faceIndex)
+        {
+            case 0: return new Vector2(-position.z, position.y);
+            case 1: return new Vector2(position.z, position.y);
+            case 2: return new Vector2(position.x, position.z);
+            case 3: return new Vector2(position.x, -position.z);
+            case 4: return new Vector2(position.x, position.y);
+            default: return new Vector2(-position.x, position.y);
+        }
     }
 
-    private static Mesh BuildMesh(ChunkMeshBuffers buffers, string meshName, bool smoothShading)
+    private static void AddQuadTriangles(ChunkMeshBuffers buffers, int vertexStart)
+    {
+        buffers.Triangles.Add(vertexStart);
+        buffers.Triangles.Add(vertexStart + 1);
+        buffers.Triangles.Add(vertexStart + 2);
+        buffers.Triangles.Add(vertexStart);
+        buffers.Triangles.Add(vertexStart + 2);
+        buffers.Triangles.Add(vertexStart + 3);
+    }
+
+    private static Mesh BuildMesh(ChunkMeshBuffers buffers, string meshName, bool includeRenderAttributes)
     {
         if (buffers.Vertices.Count == 0 || buffers.Triangles.Count == 0)
         {
             return null;
         }
 
-        List<Vector3> vertices;
-        List<int> triangles;
-        if (smoothShading)
-        {
-            BuildWeldedGeometry(buffers, out vertices, out triangles);
-        }
-        else
-        {
-            vertices = buffers.Vertices;
-            triangles = buffers.Triangles;
-        }
-
         Mesh mesh = new Mesh
         {
             name = meshName,
-            indexFormat = vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16
+            indexFormat = buffers.Vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16
         };
-        mesh.SetVertices(vertices);
-        mesh.SetTriangles(triangles, 0, true);
-        if (smoothShading)
+        mesh.SetVertices(buffers.Vertices);
+        mesh.SetTriangles(buffers.Triangles, 0, true);
+        if (includeRenderAttributes)
         {
-            mesh.RecalculateNormals();
+            mesh.SetNormals(buffers.Normals);
+            mesh.SetUVs(0, buffers.Uvs);
         }
 
         mesh.RecalculateBounds();
         return mesh;
-    }
-
-    private static void BuildWeldedGeometry(ChunkMeshBuffers source, out List<Vector3> vertices, out List<int> triangles)
-    {
-        vertices = new List<Vector3>(source.Vertices.Count);
-        triangles = new List<int>(source.Triangles.Count);
-        Dictionary<VertexKey, int> lookup = new(source.Vertices.Count);
-
-        for (int i = 0; i < source.Triangles.Count; i++)
-        {
-            int sourceIndex = source.Triangles[i];
-            Vector3 position = source.Vertices[sourceIndex];
-            VertexKey key = new VertexKey(position);
-            if (!lookup.TryGetValue(key, out int weldedIndex))
-            {
-                weldedIndex = vertices.Count;
-                vertices.Add(position);
-                lookup[key] = weldedIndex;
-            }
-
-            triangles.Add(weldedIndex);
-        }
     }
 }

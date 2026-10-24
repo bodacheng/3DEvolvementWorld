@@ -62,7 +62,13 @@ public sealed partial class EvolvingVoxelGame
 
     private void BeginOpenAssetReferenceRefresh(bool force)
     {
-        if (!Application.isPlaying || !isActiveAndEnabled || openAssetFetchInProgress)
+        if (!OnlineReferencesEnabled)
+        {
+            openAssetSyncState = "本地模式";
+            activeOpenAssetTitle = "当前使用本地规则生成，在线参考已关闭。";
+            return;
+        }
+        if (!Application.isPlaying || !isActiveAndEnabled || openAssetFetchInProgress || IsAlbumDreamWorld)
         {
             return;
         }

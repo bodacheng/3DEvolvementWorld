@@ -54,3 +54,13 @@ crashlytics-build.properties
 /iosbuildtest
 /ServerData
 /TestPC
+# Addressables generated build artifacts (keep settings, groups, and source assets).
+/Assets/AddressableAssetsData/*/*.bin*
+/Assets/AddressableAssetsData/BuildReports/
+/Assets/AddressableAssetsData/BuildReports.meta
+/Assets/Addressables_Temp/
+/Assets/Addressables_Temp.meta
+/Assets/StreamingAssets/aa.meta
+
+# Local CI Python bytecode
+/ci/__pycache__/

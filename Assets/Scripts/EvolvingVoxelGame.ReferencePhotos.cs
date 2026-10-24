@@ -138,7 +138,13 @@ public sealed partial class EvolvingVoxelGame
 
     private void BeginReferencePhotoRefresh(bool force)
     {
-        if (!Application.isPlaying || !isActiveAndEnabled || referenceFetchInProgress)
+        if (!OnlineReferencesEnabled)
+        {
+            referenceSyncState = "本地模式";
+            activeReferenceTitle = "当前使用本地规则生成，在线参考已关闭。";
+            return;
+        }
+        if (!Application.isPlaying || !isActiveAndEnabled || referenceFetchInProgress || IsAlbumDreamWorld)
         {
             return;
         }

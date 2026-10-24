@@ -207,10 +207,13 @@ public sealed partial class EvolvingVoxelGame
     private int AddLandscapePrecisionCluster(Vector2Int center, int radius)
     {
         int placed = 0;
+        // Better detail must not turn into unbounded obstacle density. The
+        // learned grammar chooses habitats; each pass has a hard work budget.
+        int placementBudget = Mathf.Clamp(radius * 3 + AdaptiveDetailLevel * 4, 12, 30);
 
-        for (int x = center.x - radius; x <= center.x + radius; x++)
+        for (int x = center.x - radius; x <= center.x + radius && placed < placementBudget; x++)
         {
-            for (int z = center.y - radius; z <= center.y + radius; z++)
+            for (int z = center.y - radius; z <= center.y + radius && placed < placementBudget; z++)
             {
                 Vector2Int column = new Vector2Int(x, z);
                 if (!surfaceHeights.TryGetValue(column, out int surfaceY))
@@ -241,6 +244,19 @@ public sealed partial class EvolvingVoxelGame
 
                 Vector3Int aboveGround = new Vector3Int(x, surfaceY + 1, z);
                 if (blocks.ContainsKey(aboveGround))
+                {
+                    continue;
+                }
+
+                // Leave the walking surface and building entrances clear.
+                if (groundBlock.Type == VoxelBlockType.Path || IsFeatureTooCloseToBuilding(column, 2f))
+                {
+                    continue;
+                }
+
+                float habitatPatch = Mathf.PerlinNoise((x + noiseOffsetX) * 0.16f, (z + noiseOffsetZ) * 0.16f);
+                float suitability = Mathf.Clamp01(0.4f + habitatPatch * 0.42f + AdaptiveTerrainDetail(x, z) * 0.2f);
+                if (random.NextDouble() > suitability)
                 {
                     continue;
                 }

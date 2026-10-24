@@ -6,6 +6,7 @@ public sealed partial class EvolvingVoxelGame
 {
     private void ResetWorldRuntimeState()
     {
+        ResetBackroomsRuntimeState();
         foreach (VoxelChunkRenderer chunkRenderer in chunkRenderers.Values)
         {
             if (chunkRenderer == null)
@@ -75,7 +76,8 @@ public sealed partial class EvolvingVoxelGame
         {
             string json = File.ReadAllText(savePath);
             PersistentWorldData data = JsonUtility.FromJson<PersistentWorldData>(json);
-            if (data == null || data.blocks == null || data.blocks.Count == 0)
+            if (data == null || data.version > SaveVersion ||
+                ((data.blocks == null || data.blocks.Count == 0) && data.backrooms == null))
             {
                 return false;
             }
@@ -84,6 +86,7 @@ public sealed partial class EvolvingVoxelGame
             currentWorldRadius = data.currentWorldRadius > 0
                 ? Mathf.Clamp(data.currentWorldRadius, WorldRadius, MaxWorldRadius)
                 : WorldRadius;
+            legacyTerrainRadius = data.version <= 10 ? currentWorldRadius : Mathf.Clamp(data.legacyTerrainRadius, 0, MaxWorldRadius);
             random = new System.Random(worldSeed ^ Mathf.Max(1, data.evolutionStage));
             noiseOffsetX = data.noiseOffsetX;
             noiseOffsetZ = data.noiseOffsetZ;
@@ -92,9 +95,24 @@ public sealed partial class EvolvingVoxelGame
             evolutionStage = data.evolutionStage;
             autosaveTimer = 0f;
             keywordProfile = CloneProfile(data.keywordProfile);
+            RestoreAdaptiveEvolution(data.adaptiveEvolution);
             UpdateMaterialPaletteForCurrentWorld();
 
             isLoadingOrGenerating = true;
+            if (playerController != null) playerController.enabled = false;
+            if (IsBackroomsWorld)
+            {
+                ResetWorldRuntimeState();
+                RestoreBackroomsState(data.backrooms);
+                RestoreDreamCreatureState(data.dreamCreatures);
+                RestoreDreamSceneCreation(data.dreamSceneCreation);
+                isLoadingOrGenerating = false;
+                saveDirty = false;
+                return true;
+            }
+
+            // A Backrooms snapshot cannot be interpreted as outdoor voxels.
+            if (data.blocks == null || data.blocks.Count == 0) return false;
             BeginBlockMutation();
             try
             {
@@ -230,6 +248,11 @@ public sealed partial class EvolvingVoxelGame
             isLoadingOrGenerating = false;
             return false;
         }
+        finally
+        {
+            isLoadingOrGenerating = false;
+            if (playerController != null) playerController.enabled = true;
+        }
     }
 
     private void PersistStateIfNeeded(bool force)
@@ -247,7 +270,17 @@ public sealed partial class EvolvingVoxelGame
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(savePath) ?? Application.persistentDataPath);
-            File.WriteAllText(savePath, JsonUtility.ToJson(BuildPersistentWorldData(), true));
+            // Commit a complete snapshot atomically and keep the previous valid save.
+            string temporaryPath = savePath + ".tmp";
+            File.WriteAllText(temporaryPath, JsonUtility.ToJson(BuildPersistentWorldData(), true));
+            if (File.Exists(savePath))
+            {
+                File.Replace(temporaryPath, savePath, savePath + ".bak");
+            }
+            else
+            {
+                File.Move(temporaryPath, savePath);
+            }
             saveDirty = false;
             autosaveTimer = 0f;
         }
@@ -272,7 +305,12 @@ public sealed partial class EvolvingVoxelGame
             playerPosition = new SerializableVector3(playerRoot != null ? playerRoot.position : Vector3.zero),
             playerYaw = playerRoot != null ? playerRoot.eulerAngles.y : 0f,
             keywordProfile = CloneProfile(keywordProfile),
-            featureMutationIndex = featureMutationIndex
+            featureMutationIndex = featureMutationIndex,
+            backrooms = IsBackroomsWorld ? CaptureBackroomsState() : null,
+            adaptiveEvolution = CaptureAdaptiveEvolution(),
+            dreamCreatures = IsBackroomsWorld ? CaptureDreamCreatureState() : null,
+            dreamSceneCreation = IsBackroomsWorld ? CaptureDreamSceneCreation() : null,
+            legacyTerrainRadius = legacyTerrainRadius
         };
 
         foreach (var entry in blocks)

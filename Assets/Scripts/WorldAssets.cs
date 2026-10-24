@@ -1,0 +1,93 @@
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.AddressableAssets;
+using UnityEngine.ResourceManagement.AsyncOperations;
+using UnityEngine.AddressableAssets.ResourceLocators;
+
+/// <summary>Retains local Addressables handles for the lifetime of the procedural world.</summary>
+public static class WorldAssets
+{
+    public const string OpaqueAddress = "WorldLitOpaque";
+    public const string EmissiveAddress = "WorldLitEmissive";
+    public const string ContentRoot = "Assets/LocalContent";
+    public const string OpaquePath = ContentRoot + "/Materials/WorldLitOpaque.mat";
+    public const string EmissivePath = ContentRoot + "/Materials/WorldLitEmissive.mat";
+
+    private static AsyncOperationHandle<IResourceLocator> initialization;
+    private static AsyncOperationHandle<Material> opaque;
+    private static AsyncOperationHandle<Material> emissive;
+    private static bool loading;
+    public static bool IsReady { get; private set; }
+    public static string Error { get; private set; }
+
+    public static IEnumerator Initialize()
+    {
+        if (IsReady) yield break;
+        if (loading)
+        {
+            while (loading) yield return null;
+            yield break;
+        }
+        loading = true;
+        Error = null;
+        initialization = Addressables.InitializeAsync(false);
+        yield return initialization;
+        if (initialization.Status != AsyncOperationStatus.Succeeded)
+        {
+            Fail("Local Addressables catalog failed to initialize", initialization.OperationException);
+            yield break;
+        }
+
+        // Async loading avoids blocking the main thread during iOS bundle initialization.
+        opaque = Addressables.LoadAssetAsync<Material>(OpaqueAddress);
+        emissive = Addressables.LoadAssetAsync<Material>(EmissiveAddress);
+        yield return opaque;
+        yield return emissive;
+        if (opaque.Status != AsyncOperationStatus.Succeeded || emissive.Status != AsyncOperationStatus.Succeeded)
+        {
+            Fail("Local world materials failed to load", opaque.OperationException ?? emissive.OperationException);
+            yield break;
+        }
+        if (!Valid(opaque.Result) || !Valid(emissive.Result) || !emissive.Result.IsKeywordEnabled("_EMISSION"))
+        {
+            Fail("Local world materials are missing their URP Lit shader variants", null);
+            yield break;
+        }
+        IsReady = true;
+        loading = false;
+    }
+
+    public static Material GetLitTemplate(bool useEmission = false)
+    {
+        if (!IsReady) throw new InvalidOperationException("Wait for WorldAssets.Initialize before creating world materials. " + Error);
+        return useEmission ? emissive.Result : opaque.Result;
+    }
+
+    private static bool Valid(Material material)
+    {
+        return material != null && material.shader != null && material.shader.name == "Universal Render Pipeline/Lit";
+    }
+
+    private static void Fail(string message, Exception cause)
+    {
+        Release();
+        Error = message + (cause == null ? "." : ": " + cause.Message);
+        Debug.LogError(Error);
+    }
+
+    // Domain reload may be disabled in the Editor; never retain invalid handles between sessions.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    public static void Release()
+    {
+        IsReady = false;
+        loading = false;
+        Error = null;
+        if (opaque.IsValid()) Addressables.Release(opaque);
+        if (emissive.IsValid()) Addressables.Release(emissive);
+        if (initialization.IsValid()) Addressables.Release(initialization);
+        opaque = default;
+        emissive = default;
+        initialization = default;
+    }
+}

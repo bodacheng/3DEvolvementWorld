@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -25,6 +26,11 @@ public enum VoxelBlockType
 
 public sealed partial class EvolvingVoxelGame : MonoBehaviour
 {
+    [SerializeField, Tooltip("Explicitly opt in to Wikimedia and Poly Haven reference requests. Packaged content always remains local.")]
+    private bool enableOnlineReferences;
+    public bool OnlineReferencesEnabled { get => enableOnlineReferences; set => enableOnlineReferences = value; }
+    public bool IsContentReady { get; private set; }
+
     [Serializable]
     private struct SerializableVector3
     {
@@ -111,6 +117,11 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public List<string> recentFeatureKeys = new();
         public List<PersistentFeatureAnchorData> featureAnchors = new();
         public int featureMutationIndex;
+        public BackroomsPersistentData backrooms;
+        public AdaptiveEvolutionData adaptiveEvolution;
+        public DreamCreaturePersistentData dreamCreatures;
+        public DreamSceneCreationData dreamSceneCreation;
+        public int legacyTerrainRadius;
     }
 
     private sealed class EvolvingBuilding
@@ -149,7 +160,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public float Phase;
     }
 
-    private const int SaveVersion = 10;
+    private const int SaveVersion = 14;
     private const int WorldRadius = 24;
     private const int MaxWorldRadius = 86;
     private const int WaterLevel = 8;
@@ -207,6 +218,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
     private int evolutionStage;
     private int worldSeed;
     private int currentWorldRadius = WorldRadius;
+    private int legacyTerrainRadius;
     private string statusMessage = "世界开始呼吸。";
     private float statusMessageTimer = 8f;
     private bool saveDirty;
@@ -218,9 +230,10 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
     public static EvolvingVoxelGame Instance { get; private set; }
     public bool CursorLocked => Cursor.lockState == CursorLockMode.Locked;
     public int BuildingCount => buildings.Count;
-    public int MonsterCount => monsters.Count;
+    public int MonsterCount => IsBackroomsWorld ? DreamCreatureCount : monsters.Count;
     public int CurrentWorldRadius => currentWorldRadius;
     public float WorldUnitScale => BlockSize / LegacyBlockSize;
+    public bool IsFirstPersonWorld => IsBackroomsWorld;
     private bool EnableAtmosphericWisps => false;
     private int TraversalReserveRadius => Mathf.Clamp(12 + Mathf.RoundToInt(PathBias * 4f + SettlementDensity * 4f), 12, 18);
     private float TraversalFriendlyDensityScale => Mathf.Lerp(0.38f, 0.62f, Mathf.Clamp01(PathBias * 0.55f + SettlementDensity * 0.45f));
@@ -370,6 +383,13 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         noiseOffsetZ = random.Next(-10_000, 10_000);
 
         Application.targetFrameRate = 120;
+    }
+
+    private IEnumerator Start()
+    {
+        if (Instance != this) yield break;
+        yield return WorldAssets.Initialize();
+        if (!WorldAssets.IsReady) yield break;
         CreateMaterials();
         UpdateMaterialPaletteForCurrentWorld();
         EnsureWorldRoot();
@@ -381,10 +401,13 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
         ResetWorldRuntimeState();
         InitializeStartupMenu();
+        IsContentReady = true;
     }
 
     private void Update()
     {
+        if (!IsContentReady) return;
+        TickAlbumDreamImport();
         if (!hasLoadedWorld || sessionState != WorldSessionState.InWorld)
         {
             return;
@@ -394,6 +417,21 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         evolutionTimer += Time.deltaTime;
         autosaveTimer += Time.deltaTime;
         statusMessageTimer = Mathf.Max(0f, statusMessageTimer - Time.deltaTime);
+
+        if (IsBackroomsWorld)
+        {
+            TickBackroomsWorld();
+            UpdateBackroomsAtmosphere();
+            if (autosaveTimer >= AutosaveInterval)
+            {
+                // Movement changes the floating-origin snapshot even without voxel mutations.
+                MarkDirty();
+                PersistStateIfNeeded(false);
+            }
+            return;
+        }
+
+        TickAdaptiveEvolution();
 
         UpdateSky();
         UpdateWisps();
@@ -416,6 +454,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private void OnDisable()
     {
+        ClearAlbumDreamSelection();
         PersistStateIfNeeded(true);
     }
 
@@ -426,6 +465,8 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private void OnDestroy()
     {
+        bool ownsContent = Instance == this;
+        ClearAlbumDreamSelection();
         if (Instance == this)
         {
             Instance = null;
@@ -447,10 +488,19 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         ReleaseReferencePhotoResources();
         ReleaseCreatureResources();
         ReleaseOpenAssetResources();
+        ReleasePrecisionRendering();
+        ResetBackroomsRuntimeState();
+        if (ownsContent) WorldAssets.Release();
     }
 
     private void OnGUI()
     {
+        if (!IsContentReady)
+        {
+            GUI.Box(new Rect(24f, 24f, Mathf.Min(640f, Screen.width - 48f), 88f),
+                WorldAssets.Error == null ? "正在加载本地资源…" : "本地资源加载失败，请重新启动应用。");
+            return;
+        }
         EnsureGuiStyles();
 
         if (sessionState != WorldSessionState.InWorld)
@@ -459,19 +509,48 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
             return;
         }
 
-        Rect panelRect = new Rect(16f, 16f, 640f, 216f);
+        float controlsY = IsBackroomsWorld ? 316f : 270f;
+        Rect panelRect = new Rect(16f, 16f, 640f, IsBackroomsWorld ? 340f : 294f);
         GUI.color = new Color(0f, 0f, 0f, 0.45f);
         GUI.Box(panelRect, GUIContent.none);
         GUI.color = Color.white;
 
-        GUI.Label(new Rect(30f, 28f, 580f, 28f), "Persistent Scenic Evolution World", titleStyle);
-        GUI.Label(new Rect(30f, 58f, 580f, 22f), "WASD 移动  Shift 冲刺  长按 Space 缓慢升空  R 角色复位  N 重建世界", bodyStyle);
+        GUI.Label(new Rect(30f, 28f, 580f, 28f), IsAlbumDreamWorld ? "相册梦境 · 熟悉的陌生之地" : (IsBackroomsWorld ? "后室 · 无尽房间" : "持续演化世界"), titleStyle);
+        GUI.Label(new Rect(30f, 58f, 610f, 22f), IsBackroomsWorld
+            ? "WASD 移动  鼠标环视  Shift 冲刺  R 安全复位  Esc 释放鼠标"
+            : "WASD 移动  Shift 冲刺  Space 升空  R 复位  N 重建  Esc 释放鼠标", bodyStyle);
         GUI.Label(new Rect(30f, 80f, 580f, 22f), $"关键词 {CurrentWorldKeyword}", bodyStyle);
         GUI.Label(new Rect(30f, 102f, 580f, 22f), $"主题摘要 {CurrentWorldSummary}", bodyStyle);
-        GUI.Label(new Rect(30f, 124f, 580f, 22f), $"世界年龄 {worldAge:0.0}s   演化阶段 {evolutionStage}   世界半径 {CurrentWorldRadius}", bodyStyle);
-        GUI.Label(new Rect(30f, 146f, 580f, 22f), $"建筑数量 {BuildingCount}   怪物数量 {MonsterCount}   单位尺寸 {BlockSize:0.00}", bodyStyle);
-        GUI.Label(new Rect(30f, 168f, 640f, 22f), $"近区静默半径 {PlayerQuietRadius}   活动平坦区 {TraversalReserveRadius}   远端活跃半径 {RemoteEvolutionMinRadius}   密度压力 {SceneryDensityPressure:0.00}   自动保存 {(saveDirty ? "等待中" : "已同步")}", bodyStyle);
-        GUI.Label(new Rect(30f, 190f, 580f, 22f), $"丰富度 {RichnessScore}", bodyStyle);
+        GUI.Label(new Rect(30f, 124f, 610f, 22f), IsBackroomsWorld ? BackroomsStatus : $"世界年龄 {worldAge:0.0}s   演化阶段 {evolutionStage}   世界半径 {CurrentWorldRadius}", bodyStyle);
+        GUI.Label(new Rect(30f, 146f, 580f, 22f), IsBackroomsWorld ? $"第一人称探索 · 室内生物 {DreamCreatureCount} · 邻近房间随行加载" : $"建筑数量 {BuildingCount}   怪物数量 {MonsterCount}   单位尺寸 {BlockSize:0.00}", bodyStyle);
+        GUI.Label(new Rect(30f, 168f, 610f, 22f), IsBackroomsWorld ? $"探索时间 {worldAge:0.0}s   自动保存 {(saveDirty ? "等待中" : "已同步")}" : $"近区静默半径 {PlayerQuietRadius}   活动平坦区 {TraversalReserveRadius}   密度压力 {SceneryDensityPressure:0.00}   自动保存 {(saveDirty ? "等待中" : "已同步")}", bodyStyle);
+        GUI.Label(new Rect(30f, 190f, 610f, 22f), IsBackroomsWorld ? "运行中创造皮肤、身体结构与房间陈设；通路保持稳定。" : $"丰富度 {RichnessScore}", bodyStyle);
+        GUI.Label(new Rect(30f, 216f, 610f, 40f), IsBackroomsWorld ? DreamCreatureStatus : EvolutionSummary, compactWrapStyle);
+        if (IsBackroomsWorld) GUI.Label(new Rect(30f, 262f, 610f, 42f), DreamSceneCreationStatus, compactWrapStyle);
+        bool paused = IsBackroomsWorld ? DreamCreatureEvolutionPaused && DreamSceneCreationPaused : AdaptiveEvolutionPaused;
+        if (GUI.Button(new Rect(30f, controlsY, 130f, 26f), paused ? "恢复规则进化" : "暂停规则进化"))
+        {
+            if (IsBackroomsWorld) { DreamCreatureEvolutionPaused = !paused; DreamSceneCreationPaused = !paused; }
+            else AdaptiveEvolutionPaused = !paused;
+            MarkDirty();
+        }
+        if (GUI.Button(new Rect(172f, controlsY, 130f, 26f), "回退上一版规则"))
+        {
+            bool restored = IsBackroomsWorld ? RollbackDreamCreatureEvolution() | RollbackDreamSceneCreation() : RollbackAdaptiveEvolution();
+            if (restored && IsBackroomsWorld) { DreamCreatureEvolutionPaused = true; DreamSceneCreationPaused = true; }
+            SetStatus(restored ? "已回退可恢复的内容配方，并暂停自动进化。" : "尚无可安全回退的版本，请离开生物附近后重试。", 5f);
+        }
+        GUI.enabled = true;
+        if (GUI.Button(new Rect(314f, controlsY, 130f, 26f), "保存并选择世界"))
+        {
+            ReturnToWorldMenu();
+            return;
+        }
+        if (IsAlbumDreamWorld && GUI.Button(new Rect(456f, controlsY, 176f, 26f), "删除梦境及照片线索"))
+        {
+            ForgetAlbumDreamData();
+            return;
+        }
 
         if (statusMessageTimer > 0f)
         {
@@ -480,9 +559,12 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
         DrawResetControlButton();
         DrawWorldRebuildButton();
-        DrawReferencePhotoPanel();
-        DrawCreatureReferencePanel();
-        DrawOpenAssetReferencePanel();
+        if (!IsBackroomsWorld)
+        {
+            DrawReferencePhotoPanel();
+            DrawCreatureReferencePanel();
+            DrawOpenAssetReferencePanel();
+        }
     }
 
     private void EnsureWorldRoot()
@@ -527,7 +609,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         playerController.radius = 0.28f * worldScale;
         playerController.height = 1.58f * worldScale;
         playerController.center = new Vector3(0f, 0.79f * worldScale, 0f);
-        playerController.stepOffset = 0.32f * worldScale;
+        playerController.stepOffset = Mathf.Min(playerController.height * 0.45f, BlockSize * 1.08f);
         playerController.slopeLimit = 55f;
 
         playerCamera = Camera.main;
@@ -655,6 +737,11 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
     private void GenerateInitialWorld()
     {
         currentWorldRadius = WorldRadius;
+        if (IsBackroomsWorld)
+        {
+            InitializeBackroomsWorld();
+            return;
+        }
         GenerateTerrainBand(0, currentWorldRadius);
         EnsurePrimaryTraversalZone();
 
@@ -741,6 +828,11 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private void PositionPlayerAtSpawn()
     {
+        if (IsBackroomsWorld)
+        {
+            PositionPlayerAtBackroomsSpawn();
+            return;
+        }
         Vector2Int spawnColumn = FindSpawnColumn();
         int surfaceY = surfaceHeights.TryGetValue(spawnColumn, out int height) ? height : WaterLevel + 2;
         playerRoot.position = GridToWorldPosition(spawnColumn.x, surfaceY + 4f, spawnColumn.y);
@@ -1051,13 +1143,9 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private Material CreateLitMaterial(Color color, float smoothness, bool emissive)
     {
-        Shader shader = Shader.Find("Universal Render Pipeline/Lit");
-        if (shader == null)
-        {
-            shader = Shader.Find("Standard");
-        }
+        // Addressable material dependencies retain the opaque and emission shader variants.
+        Material material = new Material(WorldAssets.GetLitTemplate(emissive));
 
-        Material material = new Material(shader);
         if (material.HasProperty("_BaseColor"))
         {
             material.SetColor("_BaseColor", color);
@@ -1073,10 +1161,18 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
             material.SetFloat("_Smoothness", smoothness);
         }
 
-        if (emissive && material.HasProperty("_EmissionColor"))
+        if (material.HasProperty("_EmissionColor"))
         {
-            material.EnableKeyword("_EMISSION");
-            material.SetColor("_EmissionColor", color * 1.7f);
+            if (emissive)
+            {
+                material.EnableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", color * 1.7f);
+            }
+            else
+            {
+                material.DisableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", Color.black);
+            }
         }
 
         return material;
@@ -1084,6 +1180,11 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
 
     private void UpdateSky()
     {
+        if (IsBackroomsWorld)
+        {
+            UpdateBackroomsAtmosphere();
+            return;
+        }
         if (sun == null || playerCamera == null)
         {
             return;

@@ -508,8 +508,12 @@ public sealed partial class EvolvingVoxelGame
         verticalScale = Mathf.Lerp(verticalScale, 0.78f, Mathf.Clamp01(MountainBias * 0.45f + CanyonBias * 0.2f));
         verticalScale = Mathf.Lerp(verticalScale, 0.48f, Mathf.Clamp01(PathBias * 0.24f + MeadowBias * 0.2f + WaterBias * 0.18f));
 
+        // The field is defined in world coordinates. A growing radius must never
+        // change the height of an already sampled column (the old moving taper
+        // produced a water trench at every expansion boundary).
         float compressedHeight = WaterLevel + (rawHeight - WaterLevel) * verticalScale;
-        float radius = Mathf.Max(1f, Mathf.Max(currentWorldRadius, WorldRadius));
+        compressedHeight += SampleTerrainMicrorelief(x, z);
+        float radius = MaxWorldRadius;
         float distance = new Vector2(x, z).magnitude;
         float edgeStart = radius * Mathf.Lerp(0.62f, 0.76f, Mathf.Clamp01(PathBias * 0.42f + MeadowBias * 0.28f + WaterBias * 0.16f));
         float edgeBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(edgeStart, radius, distance));
@@ -522,7 +526,25 @@ public sealed partial class EvolvingVoxelGame
             taperedHeight = Mathf.Min(taperedHeight, safeCeiling);
         }
 
+        taperedHeight = BlendLegacyTerrainBoundary(distance, taperedHeight, edgeTarget);
         return Mathf.Clamp(Mathf.RoundToInt(taperedHeight), minimum, maximum);
+    }
+
+    private float BlendLegacyTerrainBoundary(float distance, float canonicalHeight, float oldEdgeHeight)
+    {
+        if (legacyTerrainRadius <= 0 || distance < legacyTerrainRadius)
+        {
+            return canonicalHeight;
+        }
+
+        // v10 and older saves have an artificial low shoreline at their last
+        // generated radius. Keep that saved rim intact and join only NEW columns
+        // to the improved field. This origin is persisted, never moved outward
+        // on subsequent expansions, so the transition cannot repeat forever.
+        const float transitionWidth = 8f;
+        float blend = Mathf.SmoothStep(0f, 1f,
+            Mathf.InverseLerp(legacyTerrainRadius, legacyTerrainRadius + transitionWidth, distance));
+        return Mathf.Lerp(oldEdgeHeight, canonicalHeight, blend);
     }
 
     private VoxelBlockType GetTerrainBlockType(int x, int z, int y, int surfaceHeight)

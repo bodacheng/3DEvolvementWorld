@@ -64,10 +64,17 @@ public sealed partial class EvolvingVoxelGame
     private string activeCreatureReferenceQuery = string.Empty;
     private string activeCreatureReferenceUrl = string.Empty;
     private CreatureReferenceKind activeCreatureReferenceKind;
+    private float creatureLineageTimer;
 
     private void BeginCreatureReferenceRefresh(bool force)
     {
-        if (!Application.isPlaying || !isActiveAndEnabled || creatureReferenceFetchInProgress)
+        if (!OnlineReferencesEnabled)
+        {
+            creatureReferenceSyncState = "本地模式";
+            activeCreatureReferenceTitle = "当前使用本地规则生成，在线参考已关闭。";
+            return;
+        }
+        if (!Application.isPlaying || !isActiveAndEnabled || creatureReferenceFetchInProgress || IsBackroomsWorld)
         {
             return;
         }
@@ -82,7 +89,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void TickCreatureReferences()
     {
-        if (!Application.isPlaying || !hasLoadedWorld)
+        if (!Application.isPlaying || !hasLoadedWorld || IsBackroomsWorld)
         {
             return;
         }
@@ -94,6 +101,7 @@ public sealed partial class EvolvingVoxelGame
         }
 
         CleanupMonsterList();
+        TickCreatureLineages();
     }
 
     private IEnumerator FetchCreatureReferenceCoroutine()
@@ -154,7 +162,7 @@ public sealed partial class EvolvingVoxelGame
             SetStatus($"怪物参考图已更新：{activeCreatureReferenceLabel}。新的怪物会按这个轮廓继续生成。", 4.8f);
             loaded = true;
 
-            if (monsters.Count == 0 || random.NextDouble() > 0.58)
+            if (monsters.Count < GetDesiredMonsterCount() && (monsters.Count == 0 || random.NextDouble() > 0.58))
             {
                 TrySpawnMonsterFromProfile(profile, out _);
             }
@@ -173,6 +181,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void EnsureMonsterPopulation(bool fillToTarget)
     {
+        if (IsBackroomsWorld) return;
         CleanupMonsterList();
         int desiredCount = GetDesiredMonsterCount();
         int missing = desiredCount - monsters.Count;
@@ -193,6 +202,7 @@ public sealed partial class EvolvingVoxelGame
 
     private bool TrySpawnMonster(out string message)
     {
+        if (IsBackroomsWorld) { message = "后室保持封闭生态。"; return false; }
         CleanupMonsterList();
         if (monsters.Count >= GetDesiredMonsterCount())
         {
@@ -235,13 +245,13 @@ public sealed partial class EvolvingVoxelGame
     private bool TryCreateMonsterAt(Vector2Int column, CreatureReferenceProfile profile, out VoxelMonsterAgent monster)
     {
         monster = null;
-        if (!IsWalkableColumn(column) || !surfaceHeights.TryGetValue(column, out int surfaceY) || IsColumnInPlayerQuietZone(column, 3f))
+        if (IsBackroomsWorld || !IsWalkableColumn(column) || !surfaceHeights.TryGetValue(column, out int surfaceY) || IsColumnInPlayerQuietZone(column, 3f))
         {
             return false;
         }
 
         Vector3 spawnPosition = GridToWorldPosition(column.x, surfaceY + 1.2f, column.y);
-        if (playerRoot != null && Vector3.Distance(playerRoot.position, spawnPosition) < 8f)
+        if (playerRoot != null && Vector3.Distance(playerRoot.position, spawnPosition) < 3.2f)
         {
             return false;
         }
@@ -251,9 +261,56 @@ public sealed partial class EvolvingVoxelGame
         root.transform.position = spawnPosition;
 
         monster = root.AddComponent<VoxelMonsterAgent>();
-        monster.Initialize(this, profile.Archetype, spawnPosition, random.Next(1, int.MaxValue));
+        CreatureGenome genome = CreateAdaptiveCreatureGenome(profile.Archetype, out int lineageSeed);
+        monster.Initialize(this, profile.Archetype, spawnPosition, lineageSeed, genome);
         monsters.Add(monster);
         return true;
+    }
+
+    private void TickCreatureLineages()
+    {
+        // Replace at most one distant, unseen individual per minute. The population cap is unchanged.
+        // A replacement is created successfully before its predecessor is retired.
+        if (AdaptiveEvolutionPaused || playerRoot == null) return;
+        creatureLineageTimer += Time.deltaTime;
+        if (creatureLineageTimer < 60f) return;
+        creatureLineageTimer = 0f;
+        if (monsters.Count < GetDesiredMonsterCount()) { EnsureMonsterPopulation(false); return; }
+        VoxelMonsterAgent retiring = null;
+        float farthest = 4.5f;
+        foreach (VoxelMonsterAgent creature in monsters)
+        {
+            if (creature == null) continue;
+            Vector3 offset = creature.transform.position - playerRoot.position;
+            float distance = offset.magnitude;
+            if (distance < farthest) continue;
+            if (playerCamera != null && Vector3.Dot(playerCamera.transform.forward, offset.normalized) > -0.1f) continue;
+            retiring = creature;
+            farthest = distance;
+        }
+        if (retiring == null) return;
+        int countBefore = monsters.Count;
+        if (!TrySpawnMonsterFromProfile(GetLeastRepresentedCreatureProfile(), out _) || monsters.Count <= countBefore) return;
+        monsters.Remove(retiring);
+        retiring.gameObject.SetActive(false);
+        Destroy(retiring.gameObject);
+    }
+
+    private CreatureReferenceProfile GetLeastRepresentedCreatureProfile()
+    {
+        int start = random.Next(CreatureReferenceProfiles.Length);
+        CreatureReferenceProfile selected = CreatureReferenceProfiles[start];
+        int minimum = int.MaxValue;
+        for (int i = 0; i < CreatureReferenceProfiles.Length; i++)
+        {
+            CreatureReferenceProfile profile = CreatureReferenceProfiles[(start + i) % CreatureReferenceProfiles.Length];
+            if (IsFlyingArchetype(profile.Archetype) && !SupportsFlyingCreatures()) continue;
+            int count = 0;
+            foreach (VoxelMonsterAgent creature in monsters)
+                if (creature != null && creature.Archetype == profile.Archetype) count++;
+            if (count < minimum) { minimum = count; selected = profile; }
+        }
+        return selected;
     }
 
     private void ResetCreatureRuntimeState()
@@ -262,11 +319,13 @@ public sealed partial class EvolvingVoxelGame
         {
             if (monsters[i] != null)
             {
+                monsters[i].gameObject.SetActive(false);
                 Destroy(monsters[i].gameObject);
             }
         }
 
         monsters.Clear();
+        creatureLineageTimer = 0f;
     }
 
     private void DrawCreatureReferencePanel()
@@ -350,6 +409,8 @@ public sealed partial class EvolvingVoxelGame
 
     private CreatureReferenceProfile GetPreferredCreatureProfile()
     {
+        if (random.NextDouble() < 0.25 + AdaptiveCreatureVariation * 0.45)
+            return GetLeastRepresentedCreatureProfile();
         int humanoidCount = CountMonstersByBodyClass(true);
         int quadrupedCount = CountMonstersByBodyClass(false);
         int flyingCount = CountFlyingMonsters();

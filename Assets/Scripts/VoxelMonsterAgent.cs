@@ -55,13 +55,28 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
     private bool canUseBreath;
     private bool breathIsFrost;
     private bool isInitialized;
+    private CreatureGenome genome;
+    private System.Random behaviorRandom;
+    private int targetSequence;
     private float WorldScale => world != null ? world.WorldUnitScale : 1f;
     public ScenicMonsterArchetype Archetype => archetype;
+    public int PhenotypeSignature => genome != null ? genome.Signature((int)archetype) : (int)archetype;
 
     public void Initialize(EvolvingVoxelGame owningWorld, ScenicMonsterArchetype monsterArchetype, Vector3 spawnPosition, int seed)
     {
+        Initialize(owningWorld, monsterArchetype, spawnPosition, seed,
+            AdaptiveGeneratorSearch.CreateGenome(AdaptiveGeneratorSearch.CreateDefault(), seed));
+    }
+
+    public void Initialize(EvolvingVoxelGame owningWorld, ScenicMonsterArchetype monsterArchetype, Vector3 spawnPosition, int seed, CreatureGenome phenotype)
+    {
         world = owningWorld;
         archetype = monsterArchetype;
+        genome = phenotype ?? new CreatureGenome();
+        behaviorRandom = new System.Random(seed);
+        // Ground probes must not hit this creature's own controller or another creature.
+        // Ignore Raycast still participates in normal controller/terrain collisions.
+        gameObject.layer = LayerMask.NameToLayer("Ignore Raycast");
         ConfigureArchetypeAbilities(seed);
         idleOffset = Mathf.Repeat(seed * 0.173f, Mathf.PI * 2f);
         transform.position = spawnPosition + (canFly ? Vector3.up * (hoverHeight * 0.36f * WorldScale) : Vector3.zero);
@@ -147,6 +162,11 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
                 break;
         }
 
+        controller.radius *= Mathf.Max(genome.width, genome.length);
+        controller.height *= genome.stature;
+        controller.center = Vector3.Scale(controller.center, new Vector3(1f, genome.stature, 1f));
+        controller.stepOffset *= genome.stature;
+        controller.skinWidth = Mathf.Min(0.025f * worldScale, controller.radius * 0.1f);
         controller.slopeLimit = 48f;
         controller.minMoveDistance = 0f;
     }
@@ -156,7 +176,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         visualRoot = new GameObject("VisualRoot").transform;
         visualRoot.SetParent(transform, false);
         visualBaseLocalPosition = Vector3.zero;
-        visualRoot.localScale = Vector3.one * WorldScale;
+        visualRoot.localScale = new Vector3(genome.width, genome.stature, genome.length) * WorldScale;
 
         switch (archetype)
         {
@@ -188,6 +208,48 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
                 BuildBruteRig(localRandom);
                 break;
         }
+        ApplyGenomeMorphology();
+    }
+
+    private void ApplyGenomeMorphology()
+    {
+        if (headPivot != null) headPivot.localScale = Vector3.one * genome.headSize;
+        if (tailPivot != null) tailPivot.localScale = new Vector3(1f, 1f, genome.tailLength);
+        if (leftWingPivot != null) leftWingPivot.localScale = new Vector3(genome.tailLength, 1f, 1f);
+        if (rightWingPivot != null) rightWingPivot.localScale = new Vector3(genome.tailLength, 1f, 1f);
+        // A bounded grammar adds paired horns, a dorsal sail, or a neck frill.
+        if (genome.crest == 1 && headPivot != null)
+        {
+            for (int side = -1; side <= 1; side += 2)
+                CreatePart(PrimitiveType.Capsule, headPivot, new Vector3(side * 0.16f, 0.3f, -0.05f),
+                    new Vector3(0.065f, 0.3f, 0.065f), VoxelBlockType.Marble, Quaternion.Euler(-18f, 0f, side * -22f));
+        }
+        else if (genome.crest == 2 && bodyPivot != null)
+        {
+            for (int i = 0; i < 4; i++)
+                CreatePart(PrimitiveType.Cube, bodyPivot, new Vector3(0f, 0.34f, -0.36f + i * 0.21f),
+                    new Vector3(0.065f, 0.15f + (i % 2) * 0.12f, 0.16f), VoxelBlockType.Slate, Quaternion.Euler(-12f, 0f, 0f));
+        }
+        else if (genome.crest == 3 && headPivot != null)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                float angle = (i - 2) * 32f * Mathf.Deg2Rad;
+                CreatePart(PrimitiveType.Capsule, headPivot, new Vector3(Mathf.Sin(angle) * 0.3f, Mathf.Cos(angle) * 0.24f, -0.16f),
+                    new Vector3(0.055f, 0.22f, 0.075f), VoxelBlockType.Moss, Quaternion.Euler(0f, 0f, -(i - 2) * 32f));
+            }
+        }
+    }
+
+    private VoxelBlockType GenomeMaterial(VoxelBlockType type)
+    {
+        // Retain luminous eyes/breath and light horns; vary the broad body surfaces.
+        if (type == VoxelBlockType.Crystal || type == VoxelBlockType.Glowstone || type == VoxelBlockType.Bloom || type == VoxelBlockType.Marble)
+            return type;
+        if (genome.palette == 1) return type == VoxelBlockType.Slate || type == VoxelBlockType.Basalt ? VoxelBlockType.Moss : VoxelBlockType.Wood;
+        if (genome.palette == 2) return type == VoxelBlockType.Wood || type == VoxelBlockType.Brick ? VoxelBlockType.Slate : VoxelBlockType.Sand;
+        if (genome.palette == 3) return type == VoxelBlockType.Moss || type == VoxelBlockType.Sand ? VoxelBlockType.Brick : VoxelBlockType.Basalt;
+        return type;
     }
 
     private void BuildWingedDrakeRig(System.Random localRandom, bool frosty)
@@ -419,6 +481,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
     private GameObject CreatePart(PrimitiveType primitiveType, Transform parent, Vector3 localPosition, Vector3 localScale, VoxelBlockType materialType, Quaternion localRotation)
     {
         GameObject part = GameObject.CreatePrimitive(primitiveType);
+        part.layer = gameObject.layer;
         part.transform.SetParent(parent, false);
         part.transform.localPosition = localPosition;
         part.transform.localScale = localScale;
@@ -427,12 +490,13 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
 
         if (part.TryGetComponent(out Collider collider))
         {
+            collider.enabled = false;
             Destroy(collider);
         }
 
         if (part.TryGetComponent(out Renderer renderer))
         {
-            renderer.sharedMaterial = world.GetSharedMaterial(materialType);
+            renderer.sharedMaterial = world.GetSharedMaterial(GenomeMaterial(materialType));
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
             renderer.receiveShadows = true;
         }
@@ -566,7 +630,12 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         float wanderRadius = GetWanderRadius();
         for (int attempt = 0; attempt < 18; attempt++)
         {
-            Vector2 disc = UnityEngine.Random.insideUnitCircle * wanderRadius;
+            float angle = genome.temperament == 2
+                ? (++targetSequence * 1.256637f + idleOffset)
+                : (float)behaviorRandom.NextDouble() * Mathf.PI * 2f;
+            float radius = genome.temperament == 2 ? wanderRadius * 0.72f
+                : Mathf.Sqrt((float)behaviorRandom.NextDouble()) * wanderRadius;
+            Vector2 disc = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
             Vector3 sampleOrigin = homePosition + new Vector3(disc.x, 12f * WorldScale, disc.y);
             float rayDistance = canFly ? 44f * WorldScale : 30f * WorldScale;
             if (Physics.Raycast(sampleOrigin, Vector3.down, out RaycastHit hit, rayDistance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
@@ -577,9 +646,9 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
                 }
 
                 targetPosition = hit.point + Vector3.up * (canFly
-                    ? Mathf.Max(1.1f * WorldScale, hoverHeight * WorldScale + UnityEngine.Random.Range(-hoverJitter, hoverJitter) * WorldScale)
+                    ? Mathf.Max(1.1f * WorldScale, hoverHeight * WorldScale + BehaviorRange(-hoverJitter, hoverJitter) * WorldScale)
                     : 0.05f * WorldScale);
-                retargetTimer = UnityEngine.Random.Range(MinRetargetTime, MaxRetargetTime);
+                retargetTimer = BehaviorRange(MinRetargetTime, MaxRetargetTime) * (genome.temperament == 1 ? 1.35f : 1f);
                 stuckTimer = 0f;
                 return;
             }
@@ -707,7 +776,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
             _ => 1.65f
         };
 
-        return baseSpeed * WorldScale;
+        return baseSpeed * WorldScale * genome.speed * (genome.temperament == 1 ? 0.72f : 1f);
     }
 
     private float GetWanderRadius()
@@ -725,7 +794,12 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
             _ => 5.4f
         };
 
-        return baseRadius * WorldScale;
+        return baseRadius * WorldScale * genome.range * (genome.temperament == 1 ? 0.55f : genome.temperament == 0 ? 1.18f : 1f);
+    }
+
+    private float BehaviorRange(float minimum, float maximum)
+    {
+        return Mathf.Lerp(minimum, maximum, (float)behaviorRandom.NextDouble());
     }
 
     private void CreateBreathSegments(VoxelBlockType materialType)
@@ -768,10 +842,10 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         }
 
         float chancePerSecond = breathIsFrost ? 0.24f : 0.3f;
-        if (UnityEngine.Random.value < chancePerSecond * Time.deltaTime)
+        if (behaviorRandom.NextDouble() < chancePerSecond * Time.deltaTime)
         {
-            breathBurstTimer = UnityEngine.Random.Range(0.75f, 1.35f);
-            breathCooldownTimer = UnityEngine.Random.Range(4.2f, 7.2f);
+            breathBurstTimer = BehaviorRange(0.75f, 1.35f);
+            breathCooldownTimer = BehaviorRange(4.2f, 7.2f);
         }
     }
 

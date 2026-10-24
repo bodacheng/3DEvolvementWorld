@@ -1,0 +1,161 @@
+#if UNITY_EDITOR
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+public static class DreamBodyCreationChecks
+{
+    private static readonly List<UnityEngine.Object> retiredResources = new List<UnityEngine.Object>();
+
+    public static void ValidateAlgorithms()
+    {
+        var signatures = new HashSet<int>(); var shapes = new HashSet<DreamBodyShape>();
+        int accepted = 0, rejected = 0;
+        for (int kind = 0; kind < 3; kind++) {
+            DreamBodyPlan plan = DreamBodyPlanEvolution.Create((DreamCreatureBodyKind)kind, SyntheticProfile(), 817 + kind);
+            Require(DreamBodyPlanEvolution.IsValid(plan), "initial structural recipe escaped its envelope");
+            var counts = new HashSet<int>();
+            for (int generation = 0; generation < 300; generation++) {
+                DreamBodyPlanEvolution.TryEvolve(plan, 11317 + generation * 23);
+                Require(DreamBodyPlanEvolution.IsValid(plan), "unsafe structural mutation accepted");
+                Require(plan.instructions.Count <= 24 && plan.recentSignatures.Length <= 24, "structural budget grew without bound");
+                signatures.Add(DreamBodyPlanEvolution.Signature(plan)); counts.Add(plan.instructions.Count);
+                foreach (DreamBodyInstruction item in plan.instructions) shapes.Add(item.shape);
+            }
+            accepted += plan.accepted; rejected += plan.rejected;
+            Require(counts.Count > 3, "structural search only recoloured a fixed number of parts");
+            DreamBodyPlan copy = DreamBodyPlanEvolution.Clone(plan);
+            copy.instructions[0].position += Vector3.right;
+            Require(!DreamBodyPlanEvolution.IsValid(copy) && DreamBodyPlanEvolution.IsValid(plan), "structure clone aliases source or outside geometry was accepted");
+            copy = DreamBodyPlanEvolution.Clone(plan); copy.instructions[0].size.x = float.NaN;
+            Require(!DreamBodyPlanEvolution.IsValid(copy), "NaN structure accepted");
+            copy = DreamBodyPlanEvolution.Clone(plan); copy.instructions[0].facets = 100000;
+            Require(!DreamBodyPlanEvolution.IsValid(copy), "unbounded mesh topology accepted");
+            copy = DreamBodyPlanEvolution.Clone(plan);
+            while (copy.instructions.Count < 25) copy.instructions.Add(copy.instructions[0]);
+            Require(!DreamBodyPlanEvolution.IsValid(copy), "unbounded attachment count accepted");
+            DreamBodyPlan restored = JsonUtility.FromJson<DreamBodyPlan>(JsonUtility.ToJson(plan));
+            Require(DreamBodyPlanEvolution.IsValid(restored) && DreamBodyPlanEvolution.Signature(plan) == DreamBodyPlanEvolution.Signature(restored), "saved geometry recipe did not round-trip");
+        }
+        Require(accepted > 300 && signatures.Count > 300 && shapes.Count == 5, "structural grammar did not create diverse accepted bodies");
+        var legacy = DreamCreatureMorphology.Sanitize(JsonUtility.FromJson<DreamCreatureMorphology>("{\"kind\":0,\"bodyRatio\":1}"));
+        Require(legacy.surface == null, "old morphology unexpectedly acquired a fake surface");
+        Debug.Log("DREAM_BODY_ALGORITHMS_PASS: 900 proposals; " + accepted + " accepted, " + rejected + " rejected; " + signatures.Count + " structures with variable topology/count, bounded vertices and archive round trip");
+    }
+
+    public static void ValidateRuntime()
+    {
+        retiredResources.Clear();
+        for (int kind = 0; kind < 3; kind++) {
+            Vector3 origin = new Vector3(6500f + kind * 12f, 0f, 6500f);
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            floor.name = "Generated body test floor"; floor.transform.position = origin + Vector3.down * .05f; floor.transform.localScale = new Vector3(8f, .1f, 8f);
+            var go = new GameObject("Generated body physics fixture");
+            var phenotype = new DreamCreatureMorphology { kind = (DreamCreatureBodyKind)kind, bodyRatio = 1.25f, headRatio = 1.25f, widthRatio = 1.25f, limbRatio = 1.25f,
+                surface = DreamSurfaceEvolution.Create(SyntheticProfile(), 137, new Color(.4f, .3f, .2f), new Color(.8f, .55f, .2f)),
+                bodyPlan = DreamBodyPlanEvolution.Create((DreamCreatureBodyKind)kind, SyntheticProfile(), 418 + kind) };
+            var agent = go.AddComponent<DreamMonsterAgent>();
+            var motion = DreamMotionEvolution.CreateDefault(118);
+            for (int i = 0; i < 160; i++) DreamMotionEvolution.TryEvolve(motion, 17 + i * 109);
+            agent.Initialize(phenotype, motion, origin + Vector3.up * .025f, 13);
+            Physics.SyncTransforms();
+            Require(agent.SurfaceTexture != null && agent.SurfaceTexture.width == 128 && agent.SurfaceTexture.height == 128, "runtime generated texture is missing or unbounded");
+            Require(agent.SurfaceSignature == DreamSurfaceEvolution.Signature(phenotype.surface), "runtime texture used another recipe");
+            CheckMaterials(agent); CheckEnvelope(agent);
+            Texture2D priorTexture = agent.SurfaceTexture;
+            Mesh priorMesh = GeneratedMesh(agent);
+            Require(priorMesh != null && priorMesh.vertexCount > 30, "generated structure did not reach a real mesh");
+            Require(agent.ApplyEvolution(phenotype, motion), "identical safe state rejected");
+            Require(agent.SurfaceTexture == priorTexture && GeneratedMesh(agent) == priorMesh, "unchanged recipe regenerated resources");
+            int firstVertexHash = VertexHash(agent);
+            bool changedVertices = false;
+            for (int change = 0; change < 9; change++) {
+                DreamCreatureMorphology next = agent.CaptureMorphology();
+                for (int attempt = 0; attempt < 20 && !DreamBodyPlanEvolution.TryEvolve(next.bodyPlan, 913 + change * 31 + attempt); attempt++) { }
+                for (int attempt = 0; attempt < 10 && !DreamSurfaceEvolution.TryEvolve(next.surface, 331 + change * 71 + attempt); attempt++) { }
+                RecordGeneratedResources(agent, false);
+                Require(agent.ApplyEvolution(next, motion), "safe generated material/mesh rejected");
+                agent.Tick(.02f, origin + Vector3.forward, true, origin + Vector3.right * 8f, false);
+                Require(agent.GeneratedDetailCount == next.bodyPlan.instructions.Count && agent.GeneratedDetailCount <= 24, "live topology does not match recipe budget");
+                Require(agent.BodyPlanSignature == DreamBodyPlanEvolution.Signature(next.bodyPlan), "live mesh did not adopt recipe");
+                CheckMaterials(agent); CheckEnvelope(agent);
+                changedVertices |= VertexHash(agent) != firstVertexHash;
+                int activeMeshes = 0;
+                foreach (MeshFilter filter in agent.GetComponentsInChildren<MeshFilter>()) if (filter.gameObject.name.StartsWith("Generated ", StringComparison.Ordinal)) activeMeshes++;
+                Require(activeMeshes >= 1 && activeMeshes <= 2, "old generated mesh renderers remained active after replacement");
+            }
+            Require(changedVertices && agent.SurfaceTexture != priorTexture, "creation changed counters but no visible geometry/material");
+            DreamCreatureMorphology invalid = agent.CaptureMorphology(); invalid.bodyPlan.instructions[0].position = Vector3.one * 5f;
+            int oldSignature = agent.BodyPlanSignature;
+            Require(!agent.ApplyEvolution(invalid, motion) && agent.BodyPlanSignature == oldSignature, "unsafe structure proposal altered live body");
+            invalid = agent.CaptureMorphology(); invalid.surface.instructions[0].weight = float.NaN;
+            Require(!agent.ApplyEvolution(invalid, motion), "unsafe surface proposal accepted");
+            for (int frame = 0; frame < 750; frame++) {
+                Vector3 waypoint = origin + new Vector3(Mathf.Sin(frame * .006f), 0f, Mathf.Cos(frame * .006f));
+                agent.Tick(.02f, waypoint, true, origin + Vector3.right * 8f, false);
+                if (frame % 30 == 0) CheckEnvelope(agent);
+            }
+            RecordGeneratedResources(agent, true);
+            GameObject.DestroyImmediate(go); GameObject.DestroyImmediate(floor);
+        }
+        Debug.Log("DREAM_BODY_RUNTIME_PASS: 3 rigs bind generated base maps, replace real merged geometry, reuse unchanged assets, reject unsafe proposals and keep moving vertices within door envelope");
+    }
+
+    // Invoke on a later editor/play frame after ValidateRuntime; Destroy is deliberately deferred in play mode.
+    public static void ValidateCleanup()
+    {
+        foreach (UnityEngine.Object resource in retiredResources) Require(resource == null, "replaced generated texture, mesh or material leaked after destruction");
+        int count = retiredResources.Count; retiredResources.Clear();
+        Debug.Log("DREAM_BODY_CLEANUP_PASS: " + count + " retired procedural resources released");
+    }
+
+    private static void CheckMaterials(DreamMonsterAgent agent)
+    {
+        foreach (Renderer renderer in agent.GetComponentsInChildren<Renderer>()) {
+            Material material = renderer.sharedMaterial;
+            if (material.name.Contains("eyes")) continue;
+            Require(material.mainTexture == agent.SurfaceTexture, "new surface was never bound to visible material");
+            if (material.HasProperty("_BaseMap")) Require(material.GetTexture("_BaseMap") == agent.SurfaceTexture, "URP base map is not generated surface");
+            Require(material.color == Color.white, "generated surface was darkened by old palette multiplication");
+        }
+    }
+
+    private static void CheckEnvelope(DreamMonsterAgent agent)
+    {
+        foreach (MeshFilter filter in agent.GetComponentsInChildren<MeshFilter>()) foreach (Vector3 vertex in filter.sharedMesh.vertices) {
+            Vector3 local = agent.transform.InverseTransformPoint(filter.transform.TransformPoint(vertex));
+            Require(local.y > -.035f && local.y < agent.CollisionHeight + .008f, "generated moving geometry escaped floor/ceiling envelope");
+            Require(new Vector2(local.x, local.z).magnitude <= agent.CollisionRadius + .015f, "generated moving geometry escaped doorway envelope");
+        }
+    }
+
+    private static void RecordGeneratedResources(DreamMonsterAgent agent, bool materials)
+    {
+        if (agent.SurfaceTexture != null && !retiredResources.Contains(agent.SurfaceTexture)) retiredResources.Add(agent.SurfaceTexture);
+        foreach (MeshFilter filter in agent.GetComponentsInChildren<MeshFilter>())
+            if (filter.gameObject.name.StartsWith("Generated ", StringComparison.Ordinal) && !retiredResources.Contains(filter.sharedMesh)) retiredResources.Add(filter.sharedMesh);
+        if (materials) foreach (Renderer renderer in agent.GetComponentsInChildren<Renderer>())
+            if (!retiredResources.Contains(renderer.sharedMaterial)) retiredResources.Add(renderer.sharedMaterial);
+    }
+    private static Mesh GeneratedMesh(DreamMonsterAgent agent) { foreach (MeshFilter filter in agent.GetComponentsInChildren<MeshFilter>()) if (filter.gameObject.name.StartsWith("Generated ", StringComparison.Ordinal)) return filter.sharedMesh; return null; }
+    private static int VertexHash(DreamMonsterAgent agent)
+    {
+        unchecked {
+            int hash = 71;
+            foreach (MeshFilter filter in agent.GetComponentsInChildren<MeshFilter>()) {
+                if (!filter.gameObject.name.StartsWith("Generated ", StringComparison.Ordinal)) continue;
+                foreach (Vector3 point in filter.sharedMesh.vertices) { hash = hash * 31 + Mathf.RoundToInt(point.x * 100000f); hash = hash * 31 + Mathf.RoundToInt(point.y * 100000f); hash = hash * 31 + Mathf.RoundToInt(point.z * 100000f); }
+            }
+            return hash;
+        }
+    }
+    private static AlbumDreamProfile SyntheticProfile()
+    {
+        var profile = new AlbumDreamProfile { sourcePhotoCount = 1, edgeComplexity = .7f, contrast = .6f, symmetry = .4f, meanLuminance = .5f, saturation = .5f, signature = 771,
+            paletteR = new[] { .15f, .7f, .85f }, paletteG = new[] { .3f, .55f, .3f }, paletteB = new[] { .25f, .3f, .1f } };
+        for (int i = 0; i < 64; i++) { profile.spatialLuma[i] = i % 4; profile.spatialPalette[i] = i % 3; }
+        return profile;
+    }
+    private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException("Dream creation: " + message); }
+}
+#endif

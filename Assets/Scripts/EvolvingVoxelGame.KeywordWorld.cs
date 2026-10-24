@@ -48,6 +48,7 @@ public sealed partial class EvolvingVoxelGame
         public bool forbidWaterfall;
         public bool preferMonuments;
         public bool preferSandstoneStructures;
+        public AlbumDreamProfile albumDream;
     }
 
     private enum WorldSessionState
@@ -60,13 +61,14 @@ public sealed partial class EvolvingVoxelGame
     private WorldSessionState sessionState = WorldSessionState.MainMenu;
     private KeywordWorldProfileData keywordProfile = CreateDefaultKeywordProfile(DefaultWorldKeyword);
     private string menuKeywordInput = DefaultWorldKeyword;
-    private string menuMessage = "输入关键词后，程序会联网查找相关场景线索并据此生成世界。";
+    private string menuMessage = "输入关键词后，程序会分析场景线索并据此生成世界。";
     private bool hasSavedWorldSnapshot;
     private string savedWorldKeyword = string.Empty;
     private string savedWorldSummary = string.Empty;
     private float savedWorldAge;
     private int savedWorldStage;
     private int savedWorldRadius;
+    private bool savedWorldIsAlbumDream;
 
     private string CurrentWorldKeyword => keywordProfile != null && !string.IsNullOrWhiteSpace(keywordProfile.keyword)
         ? keywordProfile.keyword
@@ -265,7 +267,7 @@ public sealed partial class EvolvingVoxelGame
         sessionState = WorldSessionState.MainMenu;
         hasLoadedWorld = false;
         menuKeywordInput = DefaultWorldKeyword;
-        menuMessage = "输入关键词后，程序会联网查找相关场景线索并据此生成世界。";
+        menuMessage = "输入关键词后，程序会分析场景线索并据此生成世界。";
         RefreshSavedWorldSnapshot();
         SetGameplayMode(false);
     }
@@ -278,6 +280,7 @@ public sealed partial class EvolvingVoxelGame
         savedWorldAge = 0f;
         savedWorldStage = 0;
         savedWorldRadius = 0;
+        savedWorldIsAlbumDream = false;
 
         if (string.IsNullOrWhiteSpace(savePath) || !File.Exists(savePath))
         {
@@ -288,7 +291,7 @@ public sealed partial class EvolvingVoxelGame
         {
             string json = File.ReadAllText(savePath);
             PersistentWorldData data = JsonUtility.FromJson<PersistentWorldData>(json);
-            if (data == null || data.blocks == null || data.blocks.Count == 0)
+            if (data == null || ((data.blocks == null || data.blocks.Count == 0) && data.backrooms == null))
             {
                 return;
             }
@@ -300,6 +303,7 @@ public sealed partial class EvolvingVoxelGame
             savedWorldAge = data.worldAge;
             savedWorldStage = data.evolutionStage;
             savedWorldRadius = data.currentWorldRadius;
+            savedWorldIsAlbumDream = AlbumDreamAnalysis.Sanitize(data.keywordProfile?.albumDream) != null;
             if (string.IsNullOrWhiteSpace(menuKeywordInput) || menuKeywordInput == DefaultWorldKeyword)
             {
                 menuKeywordInput = savedWorldKeyword;
@@ -314,15 +318,20 @@ public sealed partial class EvolvingVoxelGame
     private void DrawStartupMenu()
     {
         EnsureGuiStyles();
+        if (albumDreamImportState != AlbumDreamImportState.Closed)
+        {
+            DrawAlbumDreamMenu();
+            return;
+        }
 
-        Rect panelRect = new Rect(Screen.width * 0.5f - 310f, Screen.height * 0.5f - 200f, 620f, 400f);
+        Rect panelRect = new Rect(Screen.width * 0.5f - 310f, Screen.height * 0.5f - 242f, 620f, 484f);
         GUI.color = new Color(0f, 0f, 0f, 0.56f);
         GUI.Box(panelRect, GUIContent.none);
         GUI.color = Color.white;
 
         GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 24f, 520f, 30f), "Keyword Scenic World", titleStyle);
-        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 58f, 560f, 22f), "输入一个关键词，程序会联网搜寻相关场景线索，然后按这些特征生成世界。", bodyStyle);
-        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 84f, 560f, 22f), "示例：雪山神殿 / 海岸灯塔 / 丛林瀑布 / 沙漠遗迹 / 火山峡谷", bodyStyle);
+        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 58f, 560f, 22f), "输入一个关键词，程序会按相关场景特征生成世界。", bodyStyle);
+        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 84f, 560f, 22f), "示例：雪山神殿 / 海岸灯塔 / 沙漠遗迹 / 后室 / backrooms", bodyStyle);
 
         GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 122f, 140f, 22f), "新世界关键词", bodyStyle);
         menuKeywordInput = GUI.TextField(new Rect(panelRect.x + 24f, panelRect.y + 148f, 420f, 32f), menuKeywordInput ?? string.Empty);
@@ -340,8 +349,15 @@ public sealed partial class EvolvingVoxelGame
             ContinueFromSavedWorld();
         }
 
+        GUI.enabled = !isBusy;
+        if (GUI.Button(new Rect(panelRect.x + 250f, panelRect.y + 206f, 346f, 34f), "生成后室 · 无限迷宫（离线可用）"))
+        {
+            menuKeywordInput = "后室";
+            StartCoroutine(GenerateWorldFromKeywordCoroutine(menuKeywordInput));
+        }
+
         GUI.enabled = true;
-        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 252f, 560f, 24f), isBusy ? "正在联网分析关键词与场景特征，请稍等..." : menuMessage, bodyStyle);
+        GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 252f, 560f, 24f), isBusy ? "正在分析关键词与场景特征，请稍等..." : menuMessage, bodyStyle);
 
         if (hasSavedWorldSnapshot)
         {
@@ -353,6 +369,20 @@ public sealed partial class EvolvingVoxelGame
         {
             GUI.Label(new Rect(panelRect.x + 24f, panelRect.y + 304f, 560f, 22f), "还没有找到上次生成世界的存档。", bodyStyle);
         }
+        GUI.enabled = !isBusy && AlbumPhotoImportBridge.IsAvailable;
+        if (GUI.Button(new Rect(panelRect.x + 24f, panelRect.y + 382f, 572f, 38f), "从相册生成 · 私人梦境"))
+        {
+            OpenAlbumDreamMenu();
+        }
+        GUI.enabled = !isBusy;
+        // Keep cleanup available even after a normal world replaced the main
+        // save: an earlier dream can still be present in the backup file.
+        if (GUI.Button(new Rect(panelRect.x + 24f, panelRect.y + 434f, 240f, 28f), "删除相册梦境存档及线索"))
+        {
+            ForgetAlbumDreamData();
+        }
+        GUI.enabled = true;
+        GUI.Label(new Rect(panelRect.x + 278f, panelRect.y + 436f, 320f, 24f), "相册梦境只在本机处理", bodyStyle);
     }
 
     private IEnumerator GenerateWorldFromKeywordCoroutine(string requestedKeyword)
@@ -363,7 +393,15 @@ public sealed partial class EvolvingVoxelGame
         SetGameplayMode(false);
 
         KeywordWorldProfileData resolvedProfile = null;
-        yield return ResolveKeywordProfileCoroutine(normalizedKeyword, profile => resolvedProfile = profile);
+        if (IsBackroomsKeyword(normalizedKeyword))
+        {
+            resolvedProfile = CreateBackroomsKeywordProfile(normalizedKeyword);
+            yield return null;
+        }
+        else
+        {
+            yield return ResolveKeywordProfileCoroutine(normalizedKeyword, profile => resolvedProfile = profile);
+        }
         resolvedProfile ??= CreateDefaultKeywordProfile(normalizedKeyword);
 
         try
@@ -381,6 +419,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void ContinueFromSavedWorld()
     {
+        StopReferenceActivity();
         if (!TryLoadPersistentWorld())
         {
             menuMessage = "没有成功载入上次世界，请重新生成一个新世界。";
@@ -391,10 +430,7 @@ public sealed partial class EvolvingVoxelGame
         sessionState = WorldSessionState.InWorld;
         hasLoadedWorld = true;
         SetGameplayMode(true);
-        BeginReferencePhotoRefresh(true);
-        BeginCreatureReferenceRefresh(true);
-        BeginOpenAssetReferenceRefresh(true);
-        EnsureMonsterPopulation(true);
+        StartWorldReferences();
         SetStatus($"已进入上次世界：{CurrentWorldKeyword}。", 5.5f);
     }
 
@@ -419,12 +455,15 @@ public sealed partial class EvolvingVoxelGame
             autosaveTimer = 0f;
             evolutionStage = 0;
             saveDirty = false;
+            legacyTerrainRadius = 0;
+            StopReferenceActivity();
 
-            int seedBasis = Environment.TickCount ^ DateTime.Now.Millisecond ^ normalizedHash(keywordProfile.keyword);
+            int seedBasis = Environment.TickCount ^ DateTime.Now.Millisecond ^ normalizedHash(keywordProfile.keyword) ^ (keywordProfile.albumDream?.signature ?? 0);
             random = new System.Random(seedBasis);
             worldSeed = random.Next(1, int.MaxValue);
             noiseOffsetX = random.Next(-10_000, 10_000);
             noiseOffsetZ = random.Next(-10_000, 10_000);
+            ResetAdaptiveEvolution(worldSeed);
 
             BeginBlockMutation();
             try
@@ -440,13 +479,13 @@ public sealed partial class EvolvingVoxelGame
 
             hasLoadedWorld = true;
             sessionState = WorldSessionState.InWorld;
-            EnsureMonsterPopulation(true);
             SetGameplayMode(true);
-            BeginReferencePhotoRefresh(true);
-            BeginCreatureReferenceRefresh(true);
-            BeginOpenAssetReferenceRefresh(true);
+            StartWorldReferences();
             MarkDirty();
-            PersistStateIfNeeded(true);
+            if (overwriteSave)
+            {
+                PersistStateIfNeeded(true);
+            }
             RefreshSavedWorldSnapshot();
             SetStatus($"关键词世界已生成：{keywordProfile.keyword}。主题 {keywordProfile.summary}。", 6f);
             built = true;
@@ -470,6 +509,11 @@ public sealed partial class EvolvingVoxelGame
 
     private IEnumerator ResolveKeywordProfileCoroutine(string keyword, Action<KeywordWorldProfileData> onResolved)
     {
+        if (!OnlineReferencesEnabled)
+        {
+            onResolved?.Invoke(CreateDefaultKeywordProfile(keyword));
+            yield break;
+        }
         List<string> searchTerms = BuildKeywordSearchTerms(keyword);
 
         List<string> collectedTitles = new();
@@ -803,15 +847,65 @@ public sealed partial class EvolvingVoxelGame
 
     private void SetGameplayMode(bool active)
     {
-        if (playerController != null && !playerController.enabled)
+        if (playerController != null)
         {
-            playerController.enabled = true;
+            playerController.enabled = active;
         }
 
         if (playerMover != null)
         {
             playerMover.SetInputEnabled(active);
         }
+        Transform avatar = playerRoot != null ? playerRoot.Find("PlayerAvatar") : null;
+        if (avatar != null)
+        {
+            avatar.gameObject.SetActive(!IsBackroomsWorld);
+        }
+    }
+
+    private static bool IsBackroomsKeyword(string keyword)
+    {
+        string value = (keyword ?? string.Empty).ToLowerInvariant();
+        return value.Contains("后室") || value.Contains("後室") || value.Contains("backrooms") ||
+               value.Contains("无限房间") || value.Contains("無限房間") || value.Contains("infinite rooms") ||
+               value.Contains("无限迷宫") || value.Contains("無限迷宮") || value.Contains("infinite maze") || value.Contains("back rooms");
+    }
+
+    private static KeywordWorldProfileData CreateBackroomsKeywordProfile(string keyword)
+    {
+        KeywordWorldProfileData profile = CreateDefaultKeywordProfile(keyword);
+        profile.summary = "无尽房间 / 泛黄墙纸 / 荧光灯嗡鸣 / 连通迷宫";
+        profile.biomeArchetype = "backrooms";
+        profile.civilizationTheme = "liminal-interior";
+        profile.forbidDenseForest = profile.forbidMeadow = profile.forbidWaterfall = true;
+        profile.creatureDensity = 0f;
+        return profile;
+    }
+
+    private void StartWorldReferences()
+    {
+        if (IsBackroomsWorld) return;
+        BeginReferencePhotoRefresh(true);
+        BeginCreatureReferenceRefresh(true);
+        BeginOpenAssetReferenceRefresh(true);
+        EnsureMonsterPopulation(true);
+    }
+
+    private void StopReferenceActivity()
+    {
+        // Coroutines from the previous world must not add objects after a mode switch.
+        StopAllCoroutines();
+        referenceFetchInProgress = false;
+        creatureReferenceFetchInProgress = false;
+        openAssetFetchInProgress = false;
+    }
+
+    private void ReturnToWorldMenu()
+    {
+        PersistStateIfNeeded(true);
+        StopReferenceActivity();
+        ResetWorldRuntimeState();
+        InitializeStartupMenu();
     }
 
     private static KeywordWorldProfileData CreateDefaultKeywordProfile(string keyword)
@@ -868,7 +962,8 @@ public sealed partial class EvolvingVoxelGame
             forbidMeadow = source.forbidMeadow,
             forbidWaterfall = source.forbidWaterfall,
             preferMonuments = source.preferMonuments,
-            preferSandstoneStructures = source.preferSandstoneStructures
+            preferSandstoneStructures = source.preferSandstoneStructures,
+            albumDream = AlbumDreamAnalysis.Sanitize(source.albumDream)
         };
         NormalizeConceptProfile(clone);
         return clone;

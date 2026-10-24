@@ -35,7 +35,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private float turnVelocity;
     private bool inputEnabled = true;
     private bool isInitialized;
+    private Vector2 mobileMoveInput;
+    private Vector2 mobileLookInput;
     private float WorldScale => world != null ? world.WorldUnitScale : 1f;
+    public float ViewYaw => cameraYaw;
 
     public void Initialize(EvolvingVoxelGame owningWorld, Camera cameraComponent, CharacterController controller)
     {
@@ -54,6 +57,9 @@ public sealed class VoxelPlayerController : MonoBehaviour
         LockCursor(shouldEnable);
         if (shouldEnable)
         {
+            cameraYaw = transform.eulerAngles.y;
+            cameraPitch = world.IsFirstPersonWorld ? 0f : 18f;
+            verticalVelocity = 0f;
             UpdateCamera(true);
         }
     }
@@ -66,6 +72,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
         }
 
         HandleCursorState();
+        SampleTouchControls();
         HandleReset();
         HandleRebuild();
         HandleLook();
@@ -132,6 +139,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void HandleCursorState()
     {
+        if (Application.isMobilePlatform) return;
         Keyboard keyboard = Keyboard.current;
         Mouse mouse = Mouse.current;
 
@@ -149,14 +157,14 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void HandleLook()
     {
-        if (!world.CursorLocked)
+        if (!world.CursorLocked && !Application.isMobilePlatform)
         {
             return;
         }
 
-        Vector2 lookDelta = lookAction.ReadValue<Vector2>() * LookSensitivity;
+        Vector2 lookDelta = Application.isMobilePlatform ? mobileLookInput : lookAction.ReadValue<Vector2>() * LookSensitivity;
         cameraYaw += lookDelta.x;
-        cameraPitch = Mathf.Clamp(cameraPitch - lookDelta.y, -20f, 58f);
+        cameraPitch = Mathf.Clamp(cameraPitch - lookDelta.y, world.IsFirstPersonWorld ? -78f : -20f, world.IsFirstPersonWorld ? 78f : 58f);
     }
 
     private void HandleReset()
@@ -187,7 +195,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void HandleMovement()
     {
-        Vector2 moveInput = moveAction.ReadValue<Vector2>();
+        Vector2 moveInput = Application.isMobilePlatform ? mobileMoveInput : moveAction.ReadValue<Vector2>();
         Vector3 cameraForward = Vector3.ProjectOnPlane(playerCamera.transform.forward, Vector3.up).normalized;
         Vector3 cameraRight = Vector3.ProjectOnPlane(playerCamera.transform.right, Vector3.up).normalized;
         Vector3 moveDirection = (cameraForward * moveInput.y + cameraRight * moveInput.x);
@@ -199,7 +207,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
         float worldScale = WorldScale;
         float speed = (sprintAction.IsPressed() ? SprintSpeed : WalkSpeed) * worldScale;
-        bool isHoldingLift = jumpAction.IsPressed();
+        bool isHoldingLift = !world.IsFirstPersonWorld && jumpAction.IsPressed();
         float previousHeight = transform.position.y;
 
         if (characterController.isGrounded && verticalVelocity < 0f)
@@ -254,6 +262,11 @@ public sealed class VoxelPlayerController : MonoBehaviour
         float worldScale = WorldScale;
         cameraPivot.position = transform.position + Vector3.up * (CameraHeight * worldScale);
         Quaternion lookRotation = Quaternion.Euler(cameraPitch, cameraYaw, 0f);
+        if (world.IsFirstPersonWorld)
+        {
+            playerCamera.transform.SetPositionAndRotation(cameraPivot.position, lookRotation);
+            return;
+        }
         Vector3 desiredOffset = lookRotation * new Vector3(CameraShoulderOffset * worldScale, 0.15f * worldScale, -CameraDistance * worldScale);
         Vector3 desiredPosition = cameraPivot.position + desiredOffset;
         Vector3 pivotToCamera = desiredPosition - cameraPivot.position;
@@ -287,7 +300,42 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private static void LockCursor(bool shouldLock)
     {
+        if (Application.isMobilePlatform) shouldLock = false;
         Cursor.lockState = shouldLock ? CursorLockMode.Locked : CursorLockMode.None;
         Cursor.visible = !shouldLock;
+    }
+
+    private void SampleTouchControls()
+    {
+        mobileMoveInput = Vector2.zero;
+        mobileLookInput = Vector2.zero;
+        Touchscreen screen = Touchscreen.current;
+        if (!Application.isMobilePlatform || screen == null) return;
+        bool hasMove = false, hasLook = false;
+        float joystickRadius = Mathf.Max(40f, Mathf.Min(Screen.width, Screen.height) * 0.13f);
+        foreach (var touch in screen.touches)
+        {
+            if (!touch.press.isPressed) continue;
+            Vector2 origin = touch.startPosition.ReadValue();
+            // Keep the upper portion available for the world's menu buttons.
+            if (origin.y > Screen.height * 0.70f) continue;
+            if (origin.x < Screen.width * 0.5f && !hasMove)
+            {
+                mobileMoveInput = Vector2.ClampMagnitude((touch.position.ReadValue() - origin) / joystickRadius, 1f);
+                hasMove = true;
+            }
+            else if (origin.x >= Screen.width * 0.5f && !hasLook)
+            {
+                mobileLookInput = touch.delta.ReadValue() * (140f / Mathf.Max(320f, Screen.width));
+                hasLook = true;
+            }
+        }
+    }
+
+    private void OnGUI()
+    {
+        if (!inputEnabled || !Application.isMobilePlatform) return;
+        GUI.Box(new Rect(18f, Screen.height - 74f, 220f, 42f), "左下区域拖动：移动");
+        GUI.Box(new Rect(Screen.width - 238f, Screen.height - 74f, 220f, 42f), "右下区域拖动：环视");
     }
 }

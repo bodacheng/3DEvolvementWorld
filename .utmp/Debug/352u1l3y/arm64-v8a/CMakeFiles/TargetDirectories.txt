@@ -1,0 +1,5 @@
+/Users/daisei/EnvTest/.utmp/Debug/352u1l3y/arm64-v8a/CMakeFiles/edit_cache.dir
+/Users/daisei/EnvTest/.utmp/Debug/352u1l3y/arm64-v8a/CMakeFiles/rebuild_cache.dir
+/Users/daisei/EnvTest/.utmp/Debug/352u1l3y/arm64-v8a/GameActivity/CMakeFiles/game.dir
+/Users/daisei/EnvTest/.utmp/Debug/352u1l3y/arm64-v8a/GameActivity/CMakeFiles/edit_cache.dir
+/Users/daisei/EnvTest/.utmp/Debug/352u1l3y/arm64-v8a/GameActivity/CMakeFiles/rebuild_cache.dir

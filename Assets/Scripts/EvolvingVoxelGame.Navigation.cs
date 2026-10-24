@@ -9,6 +9,13 @@ public sealed partial class EvolvingVoxelGame
             return;
         }
 
+        if (IsBackroomsWorld)
+        {
+            PositionPlayerAtBackroomsSpawn();
+            SetStatus("已复位到当前房间的安全位置。", 4f);
+            return;
+        }
+
         Vector2Int safeColumn = FindNearestWalkableColumn(playerRoot.position, 10);
         if (!surfaceHeights.TryGetValue(safeColumn, out int surfaceY))
         {

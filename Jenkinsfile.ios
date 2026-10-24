@@ -1,0 +1,135 @@
+pipeline {
+    agent { label 'built-in' }
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        lock(resource: 'dreamroom-unity-macos')
+        buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '5'))
+        timeout(time: 180, unit: 'MINUTES')
+        timestamps()
+    }
+    parameters {
+        string(name: 'LOCAL_SOURCE_PATH', defaultValue: '/Users/daisei/EnvTest', description: 'Saved local project, including uncommitted changes. A separate Jenkins workspace is used.')
+        string(name: 'UNITY_VERSION', defaultValue: '6000.5.1f1', description: 'Must match ProjectSettings/ProjectVersion.txt.')
+        string(name: 'APP_PRODUCT_NAME', defaultValue: 'DreamRoom', description: 'iOS display/product name.')
+        string(name: 'APP_BUNDLE_ID', defaultValue: 'com.hotaru.albumdream', description: 'Explicit bundle ID registered in Apple Developer and App Store Connect.')
+        string(name: 'APPLE_TEAM_ID', defaultValue: 'S88E744TXJ', description: 'Apple Developer team.')
+        string(name: 'ASC_APP_ID', defaultValue: '6826454064', description: 'Optional numeric App Store Connect app ID; verified against bundle ID.')
+        string(name: 'APP_VERSION', defaultValue: '', description: 'Optional numeric marketing version; blank reads Unity Player Settings.')
+        string(name: 'IOS_BUILD_NUMBER', defaultValue: '', description: 'Optional positive integer; blank uses the Jenkins build number. Must be unique for the marketing version.')
+        string(name: 'ASC_KEY_ID_CREDENTIAL', defaultValue: 'HEADSLING_ASC_KEY_ID', description: 'Jenkins Secret text credential ID for the shared Apple API key ID.')
+        string(name: 'ASC_ISSUER_ID_CREDENTIAL', defaultValue: 'HEADSLING_ASC_ISSUER_ID', description: 'Jenkins Secret text credential ID for the Apple API issuer.')
+        string(name: 'KEYCHAIN_PASSWORD_CREDENTIAL', defaultValue: 'PCUSER_PASSWORD', description: 'Jenkins Secret text credential ID for the login keychain password.')
+        booleanParam(name: 'CLEAN_LIBRARY', defaultValue: false, description: 'Clear only this job workspace Library cache.')
+        booleanParam(name: 'UPLOAD_APP_STORE', defaultValue: true, description: 'Validate and upload to App Store Connect/TestFlight. Does not submit App Review or publish.')
+    }
+    stages {
+        stage('Snapshot Saved Source') {
+            steps {
+                script {
+                    // A newly created Pipeline has no ParametersAction on its first run.
+                    // Export defaults explicitly before any shell step uses them.
+                    env.LOCAL_SOURCE_PATH = params.LOCAL_SOURCE_PATH?.trim() ?: '/Users/daisei/EnvTest'
+                    env.CLEAN_LIBRARY = (params.CLEAN_LIBRARY == true).toString()
+                    env.UPLOAD_APP_STORE = params.UPLOAD_APP_STORE == null ? 'true' : params.UPLOAD_APP_STORE.toString()
+                }
+                sh '''#!/bin/bash
+set -euo pipefail
+python3 "$LOCAL_SOURCE_PATH/ci/prepare-workspace.py" --source "$LOCAL_SOURCE_PATH" --workspace "$WORKSPACE" --preserve-library
+'''
+            }
+        }
+        stage('Preflight') {
+            steps {
+                script {
+                    String projectUnity = readFile('ProjectSettings/ProjectVersion.txt').readLines()
+                        .find { it.startsWith('m_EditorVersion:') }?.split(':', 2)?.last()?.trim()
+                    env.UNITY_VERSION = params.UNITY_VERSION?.trim() ?: '6000.5.1f1'
+                    if (projectUnity != env.UNITY_VERSION) {
+                        error("Project requires Unity ${projectUnity}; selected ${env.UNITY_VERSION}.")
+                    }
+                    def versions = readFile('ProjectSettings/ProjectSettings.asset').readLines().findAll { it.startsWith('  bundleVersion:') }
+                    if (versions.size() != 1) { error('Expected exactly one PlayerSettings bundleVersion.') }
+                    String savedVersion = versions[0].split(':', 2)[1].trim().replaceAll('^["\']|["\']$', '')
+                    env.APP_VERSION = params.APP_VERSION?.trim() ?: savedVersion
+                    env.IOS_BUILD_NUMBER = params.IOS_BUILD_NUMBER?.trim() ?: env.BUILD_NUMBER
+                    env.APP_BUNDLE_ID = params.APP_BUNDLE_ID?.trim() ?: 'com.hotaru.albumdream'
+                    env.APPLE_TEAM_ID = params.APPLE_TEAM_ID?.trim() ?: 'S88E744TXJ'
+                    env.APP_PRODUCT_NAME = params.APP_PRODUCT_NAME?.trim() ?: 'DreamRoom'
+                    env.ASC_APP_ID = params.ASC_APP_ID?.trim() ?: '6826454064'
+                    env.UNITY_EXECUTABLE = "/Applications/Unity/Hub/Editor/${env.UNITY_VERSION}/Unity.app/Contents/MacOS/Unity"
+                    currentBuild.description = "${env.APP_PRODUCT_NAME} ${env.APP_VERSION} (${env.IOS_BUILD_NUMBER}) — ${env.APP_BUNDLE_ID}"
+                }
+                sh 'bash ci/ios.sh preflight'
+            }
+        }
+        stage('Prepare App Store Signing') {
+            steps {
+                withCredentials([
+                    string(credentialsId: params.KEYCHAIN_PASSWORD_CREDENTIAL ?: 'PCUSER_PASSWORD', variable: 'KEYCHAIN_PASSWORD'),
+                    string(credentialsId: params.ASC_KEY_ID_CREDENTIAL ?: 'HEADSLING_ASC_KEY_ID', variable: 'API_KEY'),
+                    string(credentialsId: params.ASC_ISSUER_ID_CREDENTIAL ?: 'HEADSLING_ASC_ISSUER_ID', variable: 'API_ISSUER')
+                ]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+set +x
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$HOME/Library/Keychains/login.keychain-db"
+python3 ci/prepare-ios-signing.py
+'''
+                }
+            }
+        }
+        stage('Build Local Addressables and Export iOS') {
+            steps { sh 'bash ci/ios.sh unity' }
+        }
+        stage('Xcode Archive') {
+            steps {
+                withCredentials([
+                    string(credentialsId: params.KEYCHAIN_PASSWORD_CREDENTIAL ?: 'PCUSER_PASSWORD', variable: 'KEYCHAIN_PASSWORD')
+                ]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+set +x
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$HOME/Library/Keychains/login.keychain-db"
+bash ci/ios.sh archive
+'''
+                }
+            }
+        }
+        stage('Export and Verify IPA') {
+            steps {
+                withCredentials([string(credentialsId: params.KEYCHAIN_PASSWORD_CREDENTIAL ?: 'PCUSER_PASSWORD', variable: 'KEYCHAIN_PASSWORD')]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+set +x
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$HOME/Library/Keychains/login.keychain-db"
+bash ci/ios.sh export
+'''
+                }
+                archiveArtifacts(artifacts: 'Builds/iOSIPA/*.ipa', fingerprint: true, followSymlinks: false)
+            }
+        }
+        stage('Upload App Store Connect') {
+            when { expression { env.UPLOAD_APP_STORE == 'true' } }
+            steps {
+                withCredentials([
+                    string(credentialsId: params.ASC_KEY_ID_CREDENTIAL ?: 'HEADSLING_ASC_KEY_ID', variable: 'API_KEY'),
+                    string(credentialsId: params.ASC_ISSUER_ID_CREDENTIAL ?: 'HEADSLING_ASC_ISSUER_ID', variable: 'API_ISSUER')
+                ]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+set +x
+python3 -u ci/upload-ios.py
+'''
+                }
+            }
+        }
+    }
+    post {
+        always {
+            archiveArtifacts(allowEmptyArchive: true,
+                artifacts: 'Logs/Jenkins/**, Builds/iOSExportOptions.plist, Builds/iOSIPA/*.ipa, Assets/AddressableAssetsData/iOS/addressables_content_state.bin',
+                fingerprint: true, followSymlinks: false)
+        }
+    }
+}
