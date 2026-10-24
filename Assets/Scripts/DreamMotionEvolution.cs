@@ -19,9 +19,10 @@ public sealed class DreamCreatureMorphology
     public int seed;
     public int revision;
     public DreamSurfaceGenome surface;
-    public DreamBodyPlan bodyPlan;
+    public DreamBodyPlan bodyPlan; // Retained for legacy save compatibility.
+    public DreamCellBodyGenome cellBody;
 
-    public static DreamCreatureMorphology Sanitize(DreamCreatureMorphology source)
+    public static DreamCreatureMorphology Sanitize(DreamCreatureMorphology source, bool cloneCells = true)
     {
         source = source ?? new DreamCreatureMorphology();
         return new DreamCreatureMorphology {
@@ -32,7 +33,8 @@ public sealed class DreamCreatureMorphology
             widthRatio = Bound(source.widthRatio, .7f, 1.25f),
             bodyColor = SafeColor(source.bodyColor), accentColor = SafeColor(source.accentColor),
             pattern = source.pattern & 7, seed = source.seed, revision = Mathf.Clamp(source.revision, 0, 1000000),
-            surface = DreamSurfaceEvolution.Clone(source.surface), bodyPlan = DreamBodyPlanEvolution.Clone(source.bodyPlan)
+            surface = DreamSurfaceEvolution.Clone(source.surface), bodyPlan = DreamBodyPlanEvolution.Clone(source.bodyPlan),
+            cellBody = cloneCells ? DreamCellBodyEvolution.Clone(source.cellBody) : null
         };
     }
     private static float Bound(float v, float low, float high) => float.IsNaN(v) || float.IsInfinity(v) ? Mathf.Clamp(1f, low, high) : Mathf.Clamp(v, low, high);

@@ -136,11 +136,17 @@ public static class MobileControlChecks
             lostLook.position += Vector2.one * 20f;
             controls.lookPad.OnDrag(lostLook);
             Require(controls.MoveInput.x > .99f && controls.IsSprinting, "valid InputSystem event ownership was rejected");
-            // These are the fields InputSystemUIInputModule clears when retiring
-            // pointers during module disable/re-enable, without pointer-up.
+            // Processing right/middle button state overwrites pointerPress on
+            // the shared event even while the physical touch remains held.
             lostMove.pointerPress = null;
-            lostSprint.device = null;
+            lostSprint.pointerPress = null;
             lostLook.pointerPress = null;
+            Require(controls.MoveInput.x > .99f && controls.IsSprinting && controls.lookPad.IsPressed,
+                "shared event button state cancelled a still-owned touch");
+            // ResetPointers clears device when retiring pointers without an up.
+            lostMove.device = null;
+            lostSprint.device = null;
+            lostLook.device = null;
             Require(controls.MoveInput == Vector2.zero && !controls.IsSprinting && controls.ConsumeLookDelta() == Vector2.zero,
                 "retired InputSystem pointers left ghost movement, held buttons or look deltas");
             move.position = moveCentre + new Vector2(200, 0);

@@ -13,13 +13,19 @@ public sealed partial class EvolvingVoxelGame
             "creation checks require the isolated synthetic album save");
         RequireGeneration(dreamCreatures.Count == 6, "no live creatures for content persistence checks");
         int[] surfaceHashes = new int[6], bodyHashes = new int[6], pixelHashes = new int[6];
+        string[] cellularArchives = new string[6];
         for (int i = 0; i < dreamCreatures.Count; i++)
         {
             DreamMonsterAgent agent = dreamCreatures[i].Agent;
             surfaceHashes[i] = agent.SurfaceSignature;
-            bodyHashes[i] = agent.BodyPlanSignature;
+            bodyHashes[i] = agent.CellBodySignature;
+            cellularArchives[i] = JsonUtility.ToJson(agent.CaptureMorphology().cellBody);
             RequireGeneration(surfaceHashes[i] != 0 && bodyHashes[i] != 0 && agent.SurfaceTexture != null &&
-                agent.GeneratedDetailCount > 0 && agent.GeneratedDetailCount <= 24, "created skin/body is absent from a live actor");
+                agent.CellCount >= 128 && agent.CellCount <= DreamCellBodyEvolution.MaximumCells && agent.CellLinkCount > 0,
+                "actual connected cellular body is absent from a live actor");
+            RequireGeneration(agent.GetComponentsInChildren<MeshRenderer>(true).Length == 1 &&
+                agent.GetComponentsInChildren<Transform>(true).Length < 64,
+                "cellular body still renders legacy parts or creates one GameObject per sphere");
             RequireGeneration(agent.CaptureMorphology().surface.sourceSignature == keywordProfile.albumDream.signature,
                 "live skin lost its album inspiration");
             pixelHashes[i] = ReadDreamCreationTextureHash(agent.SurfaceTexture);
@@ -30,10 +36,68 @@ public sealed partial class EvolvingVoxelGame
         for (int i = 0; i < dreamCreatures.Count; i++)
         {
             DreamMonsterAgent agent = dreamCreatures[i].Agent;
-            RequireGeneration(surfaceHashes[i] == agent.SurfaceSignature && bodyHashes[i] == agent.BodyPlanSignature,
-                "saved skin or body program changed on reload");
+            RequireGeneration(surfaceHashes[i] == agent.SurfaceSignature && bodyHashes[i] == agent.CellBodySignature,
+                "saved skin or cellular body program changed on reload");
+            RequireGeneration(cellularArchives[i] == JsonUtility.ToJson(agent.CaptureMorphology().cellBody),
+                "cell connections, learned weights or recurrent state changed on world save/reload");
             RequireGeneration(pixelHashes[i] == ReadDreamCreationTextureHash(agent.SurfaceTexture),
                 "actual GPU skin pixels changed on reload");
+        }
+
+        // Use a genuine v1 cellular record captured before anatomical development
+        // existed. Merely relabeling a new v2 body would hide migration regressions.
+        var oldCellAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/Tests/Fixtures/LegacyCellBodyV1.json");
+        RequireGeneration(oldCellAsset != null, "missing pre-anatomy cell archive fixture");
+        DreamCellBodyGenome oldCellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
+        PersistentWorldData beforeAnatomy = JsonUtility.FromJson<PersistentWorldData>(evolvedJson);
+        beforeAnatomy.version = 17;
+        foreach (DreamCreatureLineage lineage in beforeAnatomy.dreamCreatures.lineages) {
+            lineage.morphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
+            if (lineage.previousMorphology != null)
+                lineage.previousMorphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
+        }
+        File.WriteAllText(savePath, JsonUtility.ToJson(beforeAnatomy));
+        RequireGeneration(TryLoadPersistentWorld(), "version 17 anatomical development migration failed");
+        foreach (DreamCreatureRuntime runtime in dreamCreatures) {
+            DreamCellBodyGenome migrated = runtime.Agent.CaptureMorphology().cellBody;
+            RequireGeneration(migrated.version == 2 && migrated.anatomy == runtime.Lineage.morphology.kind &&
+                DreamCellBodyEvolution.IsValid(migrated), "legacy cells did not adopt the lineage's biological form");
+            RequireGeneration(migrated.learningUpdates == oldCellBody.learningUpdates && migrated.signalSteps == oldCellBody.signalSteps &&
+                migrated.elapsedSignalTime == oldCellBody.elapsedSignalTime, "anatomical migration reset cellular experience or recurrent time");
+            foreach (DreamCell prior in oldCellBody.cells) {
+                DreamCell current = migrated.cells.Find(cell => cell.id == prior.id);
+                RequireGeneration(current != null && current.bias == prior.bias && current.activity == prior.activity &&
+                    current.motorChannel == prior.motorChannel && current.sensoryChannel == prior.sensoryChannel,
+                    "anatomical migration discarded an existing neuron's acquired state or input/output role");
+            }
+            foreach (DreamCellLink prior in oldCellBody.links) {
+                DreamCellLink current = migrated.links.Find(edge =>
+                    (edge.from == prior.from && edge.to == prior.to) || (edge.from == prior.to && edge.to == prior.from));
+                RequireGeneration(current != null && current.weight == prior.weight && current.eligibility == prior.eligibility,
+                    "anatomical migration discarded a learned connection or its credit trace");
+            }
+            DreamCreatureLineage expected = beforeAnatomy.dreamCreatures.lineages[runtime.Lineage.id];
+            RequireGeneration(JsonUtility.ToJson(expected.motions.learning) == JsonUtility.ToJson(runtime.Agent.CaptureMotionLibrary().learning),
+                "anatomical migration discarded learned behavioral policy");
+        }
+
+        // A v16 world already learned policies but has no cell-based body. Adding
+        // cellular anatomy must preserve its successful policy/experience history.
+        PersistentWorldData beforeCells = JsonUtility.FromJson<PersistentWorldData>(evolvedJson);
+        beforeCells.version = 16;
+        string[] previousLearning = new string[6];
+        foreach (DreamCreatureLineage lineage in beforeCells.dreamCreatures.lineages) {
+            previousLearning[lineage.id] = JsonUtility.ToJson(lineage.motions.learning);
+            lineage.morphology.cellBody = null;
+            if (lineage.previousMorphology != null) lineage.previousMorphology.cellBody = null;
+        }
+        File.WriteAllText(savePath, JsonUtility.ToJson(beforeCells));
+        RequireGeneration(TryLoadPersistentWorld(), "version 16 cellular-body migration failed");
+        foreach (DreamCreatureRuntime runtime in dreamCreatures) {
+            RequireGeneration(DreamCellBodyEvolution.IsValid(runtime.Agent.CaptureMorphology().cellBody),
+                "pre-cell world did not create a valid cellular body");
+            RequireGeneration(previousLearning[runtime.Lineage.id] == JsonUtility.ToJson(runtime.Agent.CaptureMotionLibrary().learning),
+                "cellular migration discarded previously learned behavior");
         }
 
         // Version 13 worlds contain neither material programs nor structural programs.
@@ -42,7 +106,7 @@ public sealed partial class EvolvingVoxelGame
         legacy.dreamSceneCreation = null;
         foreach (DreamCreatureLineage lineage in legacy.dreamCreatures.lineages)
         {
-            lineage.morphology.surface = null; lineage.morphology.bodyPlan = null;
+            lineage.morphology.surface = null; lineage.morphology.bodyPlan = null; lineage.morphology.cellBody = null;
             lineage.hasPrevious = false; lineage.previousMorphology = null; lineage.previousMotions = null;
         }
         File.WriteAllText(savePath, JsonUtility.ToJson(legacy));
@@ -50,7 +114,7 @@ public sealed partial class EvolvingVoxelGame
         foreach (DreamCreatureRuntime runtime in dreamCreatures)
         {
             DreamCreatureMorphology morphology = runtime.Agent.CaptureMorphology();
-            RequireGeneration(DreamSurfaceEvolution.IsValid(morphology.surface) && DreamBodyPlanEvolution.IsValid(morphology.bodyPlan),
+            RequireGeneration(DreamSurfaceEvolution.IsValid(morphology.surface) && DreamCellBodyEvolution.IsValid(morphology.cellBody),
                 "legacy world did not receive actual creation programs");
             RequireGeneration(morphology.surface.sourceSignature == keywordProfile.albumDream.signature,
                 "legacy world skin was rebuilt without its saved album recipe");
@@ -58,7 +122,7 @@ public sealed partial class EvolvingVoxelGame
         File.WriteAllText(savePath, evolvedJson);
         RequireGeneration(TryLoadPersistentWorld(), "could not restore the evolved synthetic world after migration test");
         playerMover.SetInputEnabled(false);
-        Debug.Log("DREAM_CREATION_INTEGRATION_PASS: six actual textured/structured rigs; content survives world reload; version 13 migration retains album inspiration; no source photos accessed; " +
+        Debug.Log("DREAM_CREATION_INTEGRATION_PASS: six single-renderer sphere organisms; cellular anatomy/learning survive world reload; real version 17 cell archive migrates without forgetting neural state; version 16 migration preserves learned policies; version 13 retains album inspiration; no source photos accessed; " +
             (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null ? "GPU readback skipped (no graphics device)." : "actual GPU texture replay verified."));
     }
 

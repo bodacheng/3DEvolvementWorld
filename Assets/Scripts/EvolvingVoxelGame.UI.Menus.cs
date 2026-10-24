@@ -74,7 +74,7 @@ public sealed partial class EvolvingVoxelGame
         uiOpenAlbum.interactable = menuEnabled && AlbumPhotoImportBridge.IsAvailable;
         uiDeleteAlbumData.interactable = menuEnabled;
         uiMenuMessage.text = sessionState == WorldSessionState.Generating
-            ? "正在分析关键词与场景特征，请稍等..." : menuMessage;
+            ? (IsBackroomsKeyword(menuKeywordInput) ? "正在本机生成后室…" : "正在分析关键词与场景特征，请稍等...") : menuMessage;
         uiSavedWorld.text = hasSavedWorldSnapshot
             ? $"上次世界关键词 {savedWorldKeyword}\n主题摘要 {savedWorldSummary}\n世界年龄 {savedWorldAge:0.0}s   阶段 {savedWorldStage}   半径 {savedWorldRadius}"
             : "还没有找到上次生成世界的存档。";

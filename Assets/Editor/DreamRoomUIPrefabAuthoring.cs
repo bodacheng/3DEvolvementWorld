@@ -16,6 +16,59 @@ public static class DreamRoomUIPrefabAuthoring
     public const string PrefabPath = "Assets/LocalContent/UI/DreamRoomUI.prefab";
     public const string ScenePath = "Assets/Scenes/SampleScene.unity";
 
+    [MenuItem("Tools/DreamRoom UI/Upgrade Touch Navigation")]
+    public static void UpgradeTouchNavigation()
+    {
+        // Move the existing authored controls, preserving their colors/fonts and
+        // prefab identities. Never regenerate the designer's complete hierarchy.
+        GameObject root = PrefabUtility.LoadPrefabContents(PrefabPath);
+        try {
+            UpgradeTouchNavigation(root.GetComponent<DreamRoomUIView>());
+            ValidatePrefab(root);
+            PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
+        }
+        finally { PrefabUtility.UnloadPrefabContents(root); }
+        AssetDatabase.SaveAssets();
+        Debug.Log("UI_TOUCH_NAVIGATION_UPGRADE_PASS: fixed menu entry/close actions and visible world toolbar preserved as authored prefab objects");
+    }
+
+    private static void UpgradeTouchNavigation(DreamRoomUIView view)
+    {
+        RectTransform startupDock = FixedActionDock(view.uiMenuRoot, "StartupActions");
+        view.uiGenerateBackrooms.transform.SetParent(startupDock, false);
+        view.uiContinueWorld.transform.SetParent(startupDock, false);
+        view.uiGenerateBackrooms.GetComponentInChildren<Text>().text = "直接进入后室 · 离线";
+        view.uiContinueWorld.GetComponentInChildren<Text>().text = "关闭菜单 · 继续探索";
+        DreamUGUI.Size(view.uiGenerateBackrooms.gameObject, 52f);
+        DreamUGUI.Size(view.uiContinueWorld.gameObject, 52f);
+
+        RectTransform albumDock = FixedActionDock(view.uiAlbumRoot, "AlbumActions");
+        view.uiCloseAlbum.transform.SetParent(albumDock, false);
+        DreamUGUI.Size(view.uiCloseAlbum.gameObject, 52f);
+        view.uiSaveAndMenu.transform.SetParent(view.uiToolbar, false);
+        view.uiSaveAndMenu.GetComponentInChildren<Text>().text = "选择世界";
+        view.uiResetPlayer.GetComponentInChildren<Text>().text = "角色复位";
+        view.uiRebuildWorld.GetComponentInChildren<Text>().text = "重建世界";
+        view.uiToggleLabel.text = "关闭信息 ×";
+    }
+
+    private static RectTransform FixedActionDock(RectTransform panel, string name)
+    {
+        var dock = panel.Find(name) as RectTransform;
+        if (dock == null) dock = DreamUGUI.Row(panel, name, 52f);
+        dock.anchorMin = new Vector2(0f, 0f); dock.anchorMax = new Vector2(1f, 0f);
+        dock.pivot = new Vector2(.5f, 0f);
+        dock.offsetMin = new Vector2(20f, 14f); dock.offsetMax = new Vector2(-20f, 66f);
+        dock.SetAsLastSibling();
+        ScrollRect scroll = panel.GetComponent<ScrollRect>();
+        Vector2 inset = scroll.viewport.offsetMin; inset.y = 80f; scroll.viewport.offsetMin = inset;
+        if (scroll.verticalScrollbar != null) {
+            RectTransform bar = (RectTransform)scroll.verticalScrollbar.transform;
+            Vector2 barInset = bar.offsetMin; barInset.y = 84f; bar.offsetMin = barInset;
+        }
+        return dock;
+    }
+
     [MenuItem("Tools/DreamRoom UI/Create Missing Prefab and Scene Preview")]
     public static void EnsurePrefabAndScene()
     {
@@ -93,6 +146,7 @@ public static class DreamRoomUIPrefabAuthoring
             BuildWorldMenus(view, view.uiSafeArea);
             BuildWorldHUD(view, view.uiSafeArea);
             BuildMobileControls(view);
+            UpgradeTouchNavigation(view);
             AuthorLayout(view);
             view.uiLoadingRoot.gameObject.SetActive(false);
             view.uiAlbumRoot.gameObject.SetActive(false);

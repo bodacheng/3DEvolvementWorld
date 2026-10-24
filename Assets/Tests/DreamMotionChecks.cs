@@ -81,7 +81,10 @@ public static class DreamMotionChecks
             GameObject go = new GameObject("Synthetic grounded monster");
             DreamMonsterAgent agent = go.AddComponent<DreamMonsterAgent>();
             agent.Initialize(new DreamCreatureMorphology { kind = (DreamCreatureBodyKind)kind, bodyRatio = 1.25f, headRatio = 1.25f,
-                limbRatio = 1.25f, widthRatio = 1.25f, revision = 18 }, DreamMotionEvolution.CreateDefault(28), origin + Vector3.up * .04f, 31);
+                limbRatio = 1.25f, widthRatio = 1.25f, revision = 18,
+                cellBody = DreamCellVisualChecks.AtGeneration((DreamCreatureBodyKind)kind, 31, 6) }, DreamMotionEvolution.CreateDefault(28), origin + Vector3.up * .04f, 31);
+            Require(agent.GetComponentsInChildren<Renderer>().Length == 1 && agent.CellCount >= DreamCellBodyEvolution.InitialCells,
+                "physics fixture is still a primitive articulated body instead of a cellular organism");
             Physics.SyncTransforms();
             Vector3 target = origin + Vector3.forward * 2.5f;
             float maxStep = 0f;
@@ -112,7 +115,126 @@ public static class DreamMotionChecks
             Require(Vector3.Distance(go.transform.position, beforeShift - shift) < .001f, "floating origin rebasing drifted");
             GameObject.DestroyImmediate(go); GameObject.DestroyImmediate(fixtures);
         }
-        Debug.Log("DREAM_MOTION_RUNTIME_PASS: 3 grounded rig types, real doorway clearance, solid-wall collision, contact stance, no root jumps, bounded geometry and origin rebase");
+        Debug.Log("DREAM_MOTION_RUNTIME_PASS: 3 sphere-only cellular organisms; real doorway clearance, solid-wall collision, invisible contact support, no root jumps, bounded geometry and origin rebase");
+    }
+
+    public static void ValidateCellAnatomyRuntime()
+    {
+        foreach (DreamCreatureBodyKind kind in new[] { DreamCreatureBodyKind.Human, DreamCreatureBodyKind.Quadruped }) {
+            Vector3 origin = new Vector3(5300f + (int)kind * 20f, 0f, 5300f);
+            var fixtures = new GameObject("Anatomical cell motion and blocked-foot checks");
+            Box(fixtures.transform, origin + new Vector3(0f, -.05f, 0f), new Vector3(8f, .1f, 8f));
+            Box(fixtures.transform, origin + new Vector3(0f, .6f, .85f), new Vector3(8f, 1.2f, .10f));
+            var go = new GameObject("Measured controller-driven cell nervous system");
+            go.transform.position = origin + Vector3.up * .02f;
+            var controller = go.AddComponent<CharacterController>();
+            controller.height = .98f; controller.radius = .245f; controller.center = Vector3.up * .49f;
+            controller.skinWidth = .012f; controller.stepOffset = .035f; controller.minMoveDistance = 0f;
+            DreamCellBodyGenome body = DreamCellVisualChecks.AtGeneration(kind, 137 + (int)kind * 71, 6);
+            var network = new DreamCellNetwork(body);
+            var renderer = go.AddComponent<DreamCellBodyRenderer>(); renderer.Initialize(network, Color.white, Color.cyan);
+            DreamCellRole[] feet = kind == DreamCreatureBodyKind.Human ?
+                new[] { DreamCellRole.LeftFoot, DreamCellRole.RightFoot } :
+                new[] { DreamCellRole.FrontLeftFoot, DreamCellRole.FrontRightFoot, DreamCellRole.RearLeftFoot, DreamCellRole.RearRightFoot };
+            Physics.SyncTransforms();
+            try {
+                float maximumLift = 0f, travelled = 0f, heldPhase = 0f;
+                int movingPhases = 0, blockedFrames = 0;
+                Vector3 firstFoot = DreamBodyCreationChecks.RoleCenter(body, network.Positions, feet[0]);
+                float largestFootTravel = 0f;
+                for (int frame = 0; frame < 360; frame++) {
+                    Vector3 before = go.transform.position;
+                    controller.Move(new Vector3(0f, -.08f, .24f * .02f));
+                    float moved = Vector3.ProjectOnPlane(go.transform.position - before, Vector3.up).magnitude;
+                    travelled += moved;
+                    float priorPhase = network.PosePhase;
+                    network.Step(new DreamNeuralSenses { grounded = controller.isGrounded, hasWaypoint = true, speed = moved / .02f,
+                        stuck = moved < .00002f ? 1f : 0f }, Vector4.zero, .02f);
+                    network.SetLocomotion(moved, moved / .02f, .02f, controller.isGrounded);
+                    renderer.Tick(.02f, 0f);
+                    if (moved > .00002f && Mathf.Abs(network.PosePhase - priorPhase) > .0001f) movingPhases++;
+                    if (frame > 220) {
+                        Require(moved < .00002f, "actual controller was not stopped by the anatomical fixture wall");
+                        Require(network.PosePhase == priorPhase, "walking phase kept advancing while the real controller was blocked");
+                        heldPhase = network.PosePhase; blockedFrames++;
+                    }
+                    maximumLift = Mathf.Max(maximumLift, network.MaximumFootLift);
+                    largestFootTravel = Mathf.Max(largestFootTravel,
+                        Vector3.Distance(firstFoot, DreamBodyCreationChecks.RoleCenter(body, network.Positions, feet[0])));
+                    if (network.WalkingAmount > .3f) {
+                        int supported = 0;
+                        foreach (DreamCellRole foot in feet) {
+                            float sole = float.MaxValue;
+                            for (int cell = 0; cell < body.cells.Count; cell++) if (body.cells[cell].role == foot)
+                                sole = Mathf.Min(sole, network.Positions[cell].y - body.cells[cell].radius + go.transform.position.y);
+                            if (sole <= .055f) supported++;
+                        }
+                        Require(supported >= feet.Length / 2, "visible gait lifted every supporting leg away from the real floor");
+                    }
+                }
+                Require(travelled > .35f && movingPhases > 30 && largestFootTravel > .025f && maximumLift > .018f,
+                    "real displacement changed only the body root without clear leg articulation");
+                Require(blockedFrames > 100 && network.WalkingAmount == 0f && network.MaximumFootLift == 0f,
+                    "blocked body kept cycling its legs in place");
+                for (int frame = 0; frame < 60; frame++) {
+                    network.Step(new DreamNeuralSenses { grounded = true }, Vector4.zero, .02f);
+                    network.SetLocomotion(0f, 0f, .02f, true);
+                }
+                Require(network.PosePhase == heldPhase && network.WalkingAmount == 0f,
+                    "stationary neural activity fabricated locomotion without displacement");
+                DreamBodyCreationChecks.ValidateAdultAnatomy(network.Capture());
+                Require(renderer.Mesh.vertexCount == body.cells.Count * DreamCellBodyRenderer.VerticesPerCell,
+                    "articulated motion replaced the actual small-sphere body");
+            } finally { GameObject.DestroyImmediate(go); GameObject.DestroyImmediate(fixtures); }
+            ValidateLiveAgentCellGait(kind, origin);
+        }
+        Debug.Log("DREAM_CELL_ANATOMY_MOTION_PASS: Human/Quadruped visible feet, alternating lift and stance, actual CharacterController displacement, grounded support, blocked/stationary phase freeze, production agent gait integration");
+    }
+
+    private static void ValidateLiveAgentCellGait(DreamCreatureBodyKind kind, Vector3 origin)
+    {
+        var fixtures = new GameObject("Real anatomical agent motion fixture");
+        Box(fixtures.transform, origin + new Vector3(0f, -.05f, 0f), new Vector3(20f, .1f, 20f));
+        var go = new GameObject("Real mature " + kind + " agent");
+        var agent = go.AddComponent<DreamMonsterAgent>();
+        DreamCellBodyGenome body = DreamCellVisualChecks.AtGeneration(kind, 137 + (int)kind * 71, 6);
+        agent.Initialize(new DreamCreatureMorphology { kind = kind, cellBody = body },
+            DreamMotionEvolution.CreateDefault(28), origin + Vector3.up * .025f, 31);
+        agent.enabled = false; Physics.SyncTransforms();
+        float distance = 0f, largestSwing = 0f;
+        int gaitUpdates = 0;
+        DreamCellRole role = kind == DreamCreatureBodyKind.Human ? DreamCellRole.LeftHand : DreamCellRole.FrontLeftFoot;
+        Vector3 initialLimb = MeshRoleCenter(agent, body, role);
+        try {
+            for (int frame = 0; frame < 450; frame++) {
+                Vector3 before = go.transform.position; float phase = agent.CellGaitPhase;
+                agent.Tick(.02f, origin + Vector3.forward * 6f, true, origin + Vector3.right * 8f, false);
+                float moved = Vector3.ProjectOnPlane(go.transform.position - before, Vector3.up).magnitude;
+                distance += moved;
+                if (moved > .00005f && phase != agent.CellGaitPhase && agent.CellWalkingAmount > .2f) gaitUpdates++;
+                if (frame % 10 == 0) {
+                    CheckEnvelope(agent);
+                    largestSwing = Mathf.Max(largestSwing, Vector3.Distance(initialLimb, MeshRoleCenter(agent, body, role)));
+                }
+            }
+            Require(distance > .12f && gaitUpdates > 20 && largestSwing > .025f,
+                "production " + kind + " root moved without driving its visible cell limbs: distance=" + distance +
+                " gaitFrames=" + gaitUpdates + " limbTravel=" + largestSwing);
+            Require(agent.IsGrounded && agent.CellLearningUpdates > 0,
+                "mature anatomical locomotion lost collision grounding or measured outcome learning");
+        } finally { GameObject.DestroyImmediate(go); GameObject.DestroyImmediate(fixtures); }
+    }
+
+    private static Vector3 MeshRoleCenter(DreamMonsterAgent agent, DreamCellBodyGenome body, DreamCellRole role)
+    {
+        Vector3[] vertices = agent.CellRenderer.Mesh.vertices;
+        Vector3 center = Vector3.zero; int count = 0;
+        for (int cell = 0; cell < body.cells.Count; cell++) if (body.cells[cell].role == role)
+            for (int vertex = 0; vertex < DreamCellBodyRenderer.VerticesPerCell; vertex++) {
+                center += vertices[cell * DreamCellBodyRenderer.VerticesPerCell + vertex]; count++;
+            }
+        Require(count > 0, "visible limb has no small sphere vertices: " + role);
+        return center / count;
     }
 
     private static void CheckEnvelope(DreamMonsterAgent agent)

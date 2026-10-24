@@ -240,6 +240,11 @@ public sealed partial class EvolvingVoxelGame
             }
 
             playerRoot.rotation = Quaternion.Euler(0f, data.playerYaw, 0f);
+            if (data.outdoorCellCreatures != null && data.outdoorCellCreatures.Count > 0)
+            {
+                EnsureMonsterPopulation(true);
+                RestoreOutdoorCellCreatures(data.outdoorCellCreatures);
+            }
             return true;
         }
         catch (Exception exception)
@@ -309,6 +314,7 @@ public sealed partial class EvolvingVoxelGame
             backrooms = IsBackroomsWorld ? CaptureBackroomsState() : null,
             adaptiveEvolution = CaptureAdaptiveEvolution(),
             dreamCreatures = IsBackroomsWorld ? CaptureDreamCreatureState() : null,
+            outdoorCellCreatures = IsBackroomsWorld ? null : CaptureOutdoorCellCreatures(),
             dreamSceneCreation = IsBackroomsWorld ? CaptureDreamSceneCreation() : null,
             legacyTerrainRadius = legacyTerrainRadius
         };

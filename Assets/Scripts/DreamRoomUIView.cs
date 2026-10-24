@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>Authored uGUI references. Edit DreamRoomUI.prefab to change hierarchy, layout and styling.</summary>
@@ -29,6 +30,9 @@ public sealed class DreamRoomUIView : MonoBehaviour
     public bool useDeviceFontForDefaultLabels = true;
     [Tooltip("Start with the world information panel collapsed on touch devices so movement controls remain visible.")]
     public bool collapseInformationOnMobile = true;
+    [Tooltip("Show the actual phone controls in Editor Play mode for touch/device simulation.")]
+    public bool previewTouchControlsInEditor;
+    public bool UsesTouchControls => Application.isMobilePlatform || (Application.isEditor && previewTouchControlsInEditor);
     private Font deviceFont;
     private DreamRoomUIFit[] responsiveFits;
 
@@ -38,6 +42,12 @@ public sealed class DreamRoomUIView : MonoBehaviour
         if (uiAndroidDiagnosticsNotice != null)
             uiAndroidDiagnosticsNotice.gameObject.SetActive(Application.platform == RuntimePlatform.Android);
         if (useDeviceFontForDefaultLabels) UseDeviceFont();
+        // Ten physical pixels is smaller than normal finger jitter on a high-DPI
+        // phone. Keep button taps from turning into accidental ScrollRect drags.
+        EventSystem events = GetComponentInChildren<EventSystem>(true);
+        if (events != null && Application.isMobilePlatform)
+            events.pixelDragThreshold = Mathf.Max(events.pixelDragThreshold,
+                Mathf.RoundToInt(Mathf.Clamp(Screen.dpi > 0f ? Screen.dpi * .08f : 24f, 18f, 48f)));
     }
 
     private void LateUpdate()

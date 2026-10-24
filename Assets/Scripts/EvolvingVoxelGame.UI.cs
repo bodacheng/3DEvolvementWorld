@@ -91,7 +91,7 @@ public sealed partial class EvolvingVoxelGame
         uiCloseAlbumLabel = uiView.uiCloseAlbumLabel;
         uiDistortionSlider = uiView.uiDistortionSlider;
         uiAlbumPalette = uiView.uiAlbumPalette;
-        uiHudExpanded = !(Application.isMobilePlatform && uiView.collapseInformationOnMobile);
+        uiHudExpanded = !(uiView.UsesTouchControls && uiView.collapseInformationOnMobile);
         BindWorldUIActions();
         BindWorldMenuActions();
         LayoutWorldUI();
@@ -160,7 +160,7 @@ public sealed partial class EvolvingVoxelGame
             if (sessionState != WorldSessionState.InWorld) return;
             bool restored = IsBackroomsWorld ? RollbackDreamCreatureEvolution() | RollbackDreamSceneCreation() : RollbackAdaptiveEvolution();
             if (restored && IsBackroomsWorld) { DreamCreatureEvolutionPaused = true; DreamSceneCreationPaused = true; }
-            SetStatus(restored ? "已回退可恢复的内容配方，并暂停自动进化。" : "尚无可安全回退的版本，请离开生物附近后重试。", 5f);
+            SetStatus(restored ? "已回退可恢复的内容配方，并暂停自动进化。" : "尚无可回退记录，或需要等待生物落地。", 5f);
             uiNextStatusRefresh = 0f;
         });
         BindUI(uiSaveAndMenu, () => {
@@ -205,14 +205,14 @@ public sealed partial class EvolvingVoxelGame
             uiLastSession = sessionState; uiLastAlbumState = albumDreamImportState;
         }
         uiHudPanel.gameObject.SetActive(inWorld && uiHudExpanded);
-        uiToggleLabel.text = uiHudExpanded ? "收起信息" : "世界信息";
+        uiToggleLabel.text = uiHudExpanded ? "关闭信息 ×" : "世界信息";
         uiTouchHints.gameObject.SetActive(false);
         if (uiBoundPlayer != playerMover) {
             if (uiBoundPlayer != null) uiBoundPlayer.SetMobileControls(null);
             uiBoundPlayer = playerMover;
             if (uiBoundPlayer != null) uiBoundPlayer.SetMobileControls(uiView.mobileControls);
         }
-        uiView.mobileControls.Configure(inWorld && Application.isMobilePlatform, !IsFirstPersonWorld);
+        uiView.mobileControls.Configure(inWorld && uiView.UsesTouchControls, !IsFirstPersonWorld);
         if (inWorld) {
             bool paused = IsBackroomsWorld ? DreamCreatureEvolutionPaused && DreamSceneCreationPaused : AdaptiveEvolutionPaused;
             uiPauseLabel.text = paused ? "恢复规则进化" : "暂停规则进化";

@@ -10,16 +10,20 @@ public static class WorldAssets
 {
     public const string OpaqueAddress = "WorldLitOpaque";
     public const string EmissiveAddress = "WorldLitEmissive";
+    public const string CellMaterialAddress = "DreamCellBody";
     public const string UIPrefabAddress = "DreamRoomUI";
     public const string ContentRoot = "Assets/LocalContent";
     public const string OpaquePath = ContentRoot + "/Materials/WorldLitOpaque.mat";
     public const string EmissivePath = ContentRoot + "/Materials/WorldLitEmissive.mat";
+    public const string CellMaterialPath = ContentRoot + "/Materials/DreamCellBody.mat";
+    public const string CellShaderPath = ContentRoot + "/Shaders/DreamCellBody.shader";
     public const string UIPrefabPath = ContentRoot + "/UI/DreamRoomUI.prefab";
 
     private static AsyncOperationHandle<IResourceLocator> initialization;
     private static AsyncOperationHandle<Material> opaque;
     private static AsyncOperationHandle<Material> emissive;
     private static AsyncOperationHandle<GameObject> uiPrefab;
+    private static AsyncOperationHandle<Material> cellMaterial;
     private static bool loading;
     public static bool IsReady { get; private set; }
     public static string Error { get; private set; }
@@ -47,9 +51,11 @@ public static class WorldAssets
         opaque = Addressables.LoadAssetAsync<Material>(OpaqueAddress);
         emissive = Addressables.LoadAssetAsync<Material>(EmissiveAddress);
         uiPrefab = Addressables.LoadAssetAsync<GameObject>(UIPrefabAddress);
+        cellMaterial = Addressables.LoadAssetAsync<Material>(CellMaterialAddress);
         yield return opaque;
         yield return emissive;
         yield return uiPrefab;
+        yield return cellMaterial;
         if (opaque.Status != AsyncOperationStatus.Succeeded || emissive.Status != AsyncOperationStatus.Succeeded)
         {
             Fail("Local world materials failed to load", opaque.OperationException ?? emissive.OperationException);
@@ -66,6 +72,11 @@ public static class WorldAssets
             Fail("Local UI prefab failed to load or is missing DreamRoomUIView", uiPrefab.OperationException);
             yield break;
         }
+        if (cellMaterial.Status != AsyncOperationStatus.Succeeded || cellMaterial.Result == null ||
+            cellMaterial.Result.shader == null || cellMaterial.Result.shader.name != "DreamRoom/CellBody") {
+            Fail("Local cellular creature material failed to load", cellMaterial.OperationException);
+            yield break;
+        }
         IsReady = true;
         loading = false;
     }
@@ -74,6 +85,12 @@ public static class WorldAssets
     {
         if (!IsReady) throw new InvalidOperationException("Wait for WorldAssets.Initialize before creating world materials. " + Error);
         return useEmission ? emissive.Result : opaque.Result;
+    }
+
+    public static Material GetCellTemplate()
+    {
+        if (!IsReady) throw new InvalidOperationException("Wait for WorldAssets.Initialize before creating cell bodies. " + Error);
+        return cellMaterial.Result;
     }
 
     private static bool Valid(Material material)
@@ -89,7 +106,8 @@ public static class WorldAssets
             IsReady = false; loading = false;
             if (opaque.IsValid()) Addressables.Release(opaque);
             if (emissive.IsValid()) Addressables.Release(emissive);
-            opaque = default; emissive = default;
+            if (cellMaterial.IsValid()) Addressables.Release(cellMaterial);
+            opaque = default; emissive = default; cellMaterial = default;
         } else Release();
         Error = message + (cause == null ? "." : ": " + cause.Message);
         Debug.LogError(Error);
@@ -105,10 +123,12 @@ public static class WorldAssets
         if (opaque.IsValid()) Addressables.Release(opaque);
         if (emissive.IsValid()) Addressables.Release(emissive);
         if (uiPrefab.IsValid()) Addressables.Release(uiPrefab);
+        if (cellMaterial.IsValid()) Addressables.Release(cellMaterial);
         if (initialization.IsValid()) Addressables.Release(initialization);
         opaque = default;
         emissive = default;
         uiPrefab = default;
+        cellMaterial = default;
         initialization = default;
     }
 }

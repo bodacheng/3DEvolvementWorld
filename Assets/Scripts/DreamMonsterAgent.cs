@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-// Kinematic capsule locomotion with contact-anchored procedural feet. The root is moved only
-// by CharacterController.Move (except explicit world-origin rebasing). This is not a ragdoll
-// or a learned physics simulator: proposals and live joints obey conservative local bounds.
+// A growing cellular organism uses a recurrent local nervous system for visible
+// deformation and bounded motor decisions. Invisible contact guides preserve grounded
+// CharacterController safety; they never determine or render the body's silhouette.
 public sealed partial class DreamMonsterAgent : MonoBehaviour
 {
     private sealed class Leg
@@ -18,11 +18,10 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
     private CharacterController controller;
     private Transform rig, torso, head, leftArm, rightArm, tail;
     private readonly List<Leg> legs = new List<Leg>();
-    private Transform bodyDetails, headDetails;
-    private Mesh generatedBodyMesh, generatedHeadMesh;
+    private DreamCellNetwork cellNetwork;
+    private DreamCellBodyRenderer cellRenderer;
     private Texture2D generatedSurface;
     private int surfaceSignature, bodyPlanSignature;
-    private Material bodyMaterial, accentMaterial, darkMaterial;
     private DreamCreatureMorphology morphology, displayed;
     private DreamMotionLibrary library;
     private DreamMotionGenome action;
@@ -58,7 +57,18 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
     public int SurfaceSignature => surfaceSignature;
     public Texture2D SurfaceTexture => generatedSurface;
     public int BodyPlanSignature => bodyPlanSignature;
-    public int GeneratedDetailCount { get; private set; }
+    public int GeneratedDetailCount => CellCount;
+    public int CellCount => cellNetwork?.CellCount ?? 0;
+    public int CellLinkCount => cellNetwork?.Genome.links.Count ?? 0;
+    public int CellLearningUpdates => cellNetwork?.Genome.learningUpdates ?? 0;
+    public int CellBodySignature => DreamCellBodyEvolution.Signature(cellNetwork?.Genome);
+    public Vector4 CellMotorOutput => cellNetwork?.MotorOutput ?? Vector4.zero;
+    public float CellMorphProgress => cellRenderer == null ? 1f : cellRenderer.MorphProgress;
+    public float CellGaitPhase => cellNetwork?.GaitPhase ?? 0f;
+    public float CellWalkingAmount => cellNetwork?.WalkingAmount ?? 0f;
+    public float CellFootLift => cellNetwork?.MaximumFootLift ?? 0f;
+    public float CellMaturity => cellNetwork?.Genome.maturity ?? 0f;
+    public DreamCellBodyRenderer CellRenderer => cellRenderer;
     public int NeuralSignature => DreamNeuralEvolution.Signature(library?.brain);
     public int NeuronCount => library?.brain?.neurons.Count ?? 0;
     public int SynapseCount => library?.brain?.synapses.Count ?? 0;
@@ -76,9 +86,14 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
             throw new ArgumentException("Unsafe dream creature structure.", nameof(phenotype));
         if (phenotype != null && phenotype.surface != null && !DreamSurfaceEvolution.IsValid(phenotype.surface))
             throw new ArgumentException("Unsafe dream creature material.", nameof(phenotype));
+        if (phenotype != null && phenotype.cellBody != null && !DreamCellBodyEvolution.IsValid(phenotype.cellBody))
+            throw new ArgumentException("Unsafe cellular creature structure.", nameof(phenotype));
         morphology = DreamCreatureMorphology.Sanitize(phenotype);
         morphology.bodyPlan = morphology.bodyPlan ?? DreamBodyPlanEvolution.Create(morphology.kind, null, seed);
         morphology.surface = morphology.surface ?? DreamSurfaceEvolution.Create(null, seed, morphology.bodyColor, morphology.accentColor);
+        morphology.cellBody = morphology.cellBody ?? DreamCellBodyEvolution.Create(seed, anatomy: morphology.kind);
+        DreamCellBodyEvolution.UpgradeLegacy(morphology.cellBody, morphology.kind);
+        cellNetwork = new DreamCellNetwork(morphology.cellBody);
         displayed = DreamCreatureMorphology.Sanitize(morphology);
         library = DreamMotionEvolution.Clone(motion ?? DreamMotionEvolution.CreateDefault(seed));
         random = new System.Random(seed);
@@ -101,29 +116,49 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         PoseRig(0f);
     }
 
-    public DreamCreatureMorphology CaptureMorphology() => DreamCreatureMorphology.Sanitize(morphology);
+    public DreamCreatureMorphology CaptureMorphology()
+    {
+        DreamCreatureMorphology result = DreamCreatureMorphology.Sanitize(morphology, cloneCells: false);
+        result.cellBody = cellNetwork?.Capture();
+        return result;
+    }
     public DreamMotionLibrary CaptureMotionLibrary() => DreamMotionEvolution.Clone(library);
 
-    public bool ApplyEvolution(DreamCreatureMorphology phenotype, DreamMotionLibrary motion)
+    public bool ApplyEvolution(DreamCreatureMorphology phenotype, DreamMotionLibrary motion, bool preserveCellLearning = true)
     {
         if (!initialized || phenotype == null || motion == null) return false;
         // Reject an invalid proposal before sanitization can hide it as an absent old-save field.
         if (phenotype.bodyPlan != null && (!DreamBodyPlanEvolution.IsValid(phenotype.bodyPlan) || phenotype.bodyPlan.kind != phenotype.kind)) return false;
         if (phenotype.surface != null && !DreamSurfaceEvolution.IsValid(phenotype.surface)) return false;
+        if (phenotype.cellBody != null && !DreamCellBodyEvolution.IsValid(phenotype.cellBody)) return false;
         if (motion.brain != null && !DreamNeuralEvolution.IsValid(motion.brain)) return false;
         if (motion.learning != null && !DreamExperienceLearning.IsValid(motion.learning)) return false;
         DreamCreatureMorphology candidate = DreamCreatureMorphology.Sanitize(phenotype);
         candidate.bodyPlan = candidate.bodyPlan ?? DreamBodyPlanEvolution.Clone(morphology.bodyPlan);
         candidate.surface = candidate.surface ?? DreamSurfaceEvolution.Clone(morphology.surface);
-        // Species topology stays stable for an existing individual; new lineages can have another rig.
+        candidate.cellBody = candidate.cellBody ?? cellNetwork.Capture();
+        DreamCellBodyEvolution.UpgradeLegacy(candidate.cellBody, candidate.kind);
+        // Legacy contact support type stays stable; visible cells have no species skeleton.
         if (candidate.kind != morphology.kind) return false;
         if (motion.actions == null || motion.actions.Count < 7 || motion.actions.Count > DreamMotionEvolution.MaximumActions) return false;
         foreach (DreamMotionGenome candidateAction in motion.actions)
             if (!DreamMotionEvolution.IsValid(candidateAction)) return false;
         bool appearanceChanged = DreamSurfaceEvolution.Signature(candidate.surface) != surfaceSignature ||
             DreamBodyPlanEvolution.Signature(candidate.bodyPlan) != bodyPlanSignature;
+        bool cellsChanged = DreamCellBodyEvolution.Signature(candidate.cellBody) != DreamCellBodyEvolution.Signature(morphology.cellBody) ||
+            !Mathf.Approximately(candidate.cellBody.maturity, morphology.cellBody.maturity) || candidate.cellBody.anatomy != morphology.cellBody.anatomy;
+        bool networkChanged = DreamCellBodyEvolution.StructuralSignature(candidate.cellBody) !=
+            DreamCellBodyEvolution.StructuralSignature(morphology.cellBody);
+        if (cellsChanged || networkChanged || !preserveCellLearning) {
+            var replacement = new DreamCellNetwork(cellNetwork.Capture());
+            replacement.ApplyGenome(candidate.cellBody, preserveCellLearning);
+            if (preserveCellLearning) replacement.CopyPoseContext(cellNetwork);
+            cellNetwork = replacement;
+            cellRenderer.SetNetwork(cellNetwork);
+            candidate.cellBody = cellNetwork.Capture();
+        }
         RefreshCreatedAppearance(candidate);
-        if (appearanceChanged) evolutionPulseTime = EvolutionPulseDuration;
+        if (appearanceChanged || cellsChanged) evolutionPulseTime = EvolutionPulseDuration;
         morphology = candidate;
         library = DreamMotionEvolution.Clone(motion);
         DiscardLearningInterval();
@@ -147,6 +182,7 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
             DreamNeuralEvolution.Step(library.brain, neuralSenses, neuralSums);
             neuralTime += .1f;
         }
+        cellNetwork.Step(neuralSenses, CellMotorIntent(), dt, learningEnabled);
         // Finish on the next tick so post-movement room-entry feedback belongs
         // to the same action interval that actually crossed the doorway.
         if (behaviorTime <= 0f || learningIntervalTime >= LearningObservationInterval)
@@ -160,7 +196,22 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         actionTime += dt;
         MoveRoot(dt, waypoint, hasWaypoint);
         RecordLearningOutcome(dt, previousPosition, previousCollisionStops, waypoint, hasWaypoint, observerVisible);
+        float moved = Vector3.ProjectOnPlane(transform.position - previousPosition, Vector3.up).magnitude;
+        cellNetwork.SetLocomotion(moved, Speed, dt, IsGrounded);
         PoseRig(dt);
+        cellRenderer.Tick(dt, EvolutionPulse);
+    }
+
+    private Vector4 CellMotorIntent()
+    {
+        DreamMotionSample pose = DreamMotionEvolution.Evaluate(action, actionTime);
+        Vector4 intent = AppliedMotorOutput;
+        intent.x = Mathf.Clamp(intent.x * .6f + pose.headYaw / 38f * .4f, -1f, 1f);
+        intent.y = Mathf.Clamp(intent.y * .6f + pose.headPitch / 26f * .4f, -1f, 1f);
+        intent.z = Mathf.Clamp(intent.z * .6f + pose.armSweep / 24f * .4f, -1f, 1f);
+        if (CurrentBehavior == DreamMonsterBehavior.Forage) intent.y = Mathf.Max(.5f, intent.y);
+        if (CurrentBehavior == DreamMonsterBehavior.Display) intent.z = Mathf.Clamp(intent.z + Mathf.Sin(actionTime * 1.3f) * .5f, -1f, 1f);
+        return intent;
     }
 
     private void ChooseAction(DreamMonsterBehavior behavior)
@@ -197,7 +248,10 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         // Slow before turns: planted contacts stay close enough to the articulated legs.
         if (desiredSpeed > 0f) {
             float angle = Vector3.SignedAngle(transform.forward, offset, Vector3.up);
-            float desiredTurn = Mathf.Clamp(angle * 2.8f, -75f, 75f);
+            // Cell conduction changes turning response, but never overrides the navigator
+            // or raises the already validated rotation and acceleration limits.
+            float cellularTurn = Mathf.Lerp(.72f, 1f, (CellMotorOutput.x + 1f) * .5f);
+            float desiredTurn = Mathf.Clamp(angle * 2.8f * cellularTurn, -75f, 75f);
             turnVelocity = Mathf.MoveTowards(turnVelocity, desiredTurn, 190f * dt);
             transform.Rotate(0f, Mathf.Clamp(turnVelocity * dt, -Mathf.Abs(angle), Mathf.Abs(angle)), 0f);
             desiredSpeed *= Mathf.Clamp01(1f - Mathf.Abs(angle) / 125f);
@@ -254,56 +308,27 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
 
     private void BuildRig()
     {
-        Material template = WorldAssets.GetLitTemplate();
-        bodyMaterial = new Material(template);
-        accentMaterial = new Material(WorldAssets.GetLitTemplate(true));
-        darkMaterial = new Material(template);
-        bodyMaterial.name = "Dream creature / local photo palette";
-        accentMaterial.name = "Dream creature / markings";
-        darkMaterial.name = "Dream creature / eyes";
-        darkMaterial.color = new Color(.025f, .021f, .023f);
-        if (bodyMaterial.HasProperty("_Smoothness")) bodyMaterial.SetFloat("_Smoothness", .17f);
-        if (accentMaterial.HasProperty("_Smoothness")) accentMaterial.SetFloat("_Smoothness", .24f);
-        rig = new GameObject("Grounded articulated rig").transform; rig.SetParent(transform, false);
-        torso = Part("Torso", PrimitiveType.Capsule, rig, bodyMaterial);
-        head = new GameObject("Head joint").transform; head.SetParent(rig, false);
-        Transform skull = Part("Skull", PrimitiveType.Sphere, head, bodyMaterial);
-        skull.localScale = new Vector3(.17f, .19f, .16f);
-        for (int side = -1; side <= 1; side += 2) {
-            Transform eye = Part("Eye", PrimitiveType.Sphere, head, darkMaterial);
-            eye.localPosition = new Vector3(side * .046f, .022f, .071f); eye.localScale = new Vector3(.023f, .014f, .012f);
-            if (morphology.kind == DreamCreatureBodyKind.Quadruped) {
-                Transform ear = Part("Ear", PrimitiveType.Cube, head, accentMaterial);
-                ear.localPosition = new Vector3(side * .06f, .094f, -.015f); ear.localScale = new Vector3(.032f, .06f, .022f);
-                ear.localRotation = Quaternion.Euler(0f, 0f, side * 13f);
-            }
-        }
-        if (morphology.kind == DreamCreatureBodyKind.Bird) {
-            Transform beak = Part("Short angular beak", PrimitiveType.Cube, head, accentMaterial);
-            beak.localPosition = new Vector3(0f, -.018f, .085f);
-            beak.localScale = new Vector3(.045f, .035f, .055f);
-            beak.localRotation = Quaternion.Euler(0f, 0f, 45f);
-        }
+        // Invisible contact guides only: all visible geometry belongs to the cell mesh.
+        rig = JointTransform("Invisible grounded contact guides", transform);
+        torso = JointTransform("Body contact guide", rig);
+        head = JointTransform("Sensory contact guide", rig);
         if (morphology.kind == DreamCreatureBodyKind.Quadruped) {
             for (int i = 0; i < 4; i++) CreateLeg(i % 2 == 0 ? -1f : 1f, i < 2 ? .105f : -.105f);
-            tail = Part("Low tail", PrimitiveType.Capsule, rig, accentMaterial);
+            tail = JointTransform("Rear contact guide", rig);
         } else {
             CreateLeg(-1f, 0f); CreateLeg(1f, 0f);
-            leftArm = Part(morphology.kind == DreamCreatureBodyKind.Bird ? "Folded left wing" : "Left arm", PrimitiveType.Capsule, rig, bodyMaterial);
-            rightArm = Part(morphology.kind == DreamCreatureBodyKind.Bird ? "Folded right wing" : "Right arm", PrimitiveType.Capsule, rig, bodyMaterial);
+            leftArm = JointTransform("Left contact guide", rig);
+            rightArm = JointTransform("Right contact guide", rig);
         }
-
+        cellRenderer = gameObject.AddComponent<DreamCellBodyRenderer>();
+        cellRenderer.Initialize(cellNetwork, morphology.bodyColor, morphology.accentColor);
     }
 
-    private Transform Part(string partName, PrimitiveType primitive, Transform parent, Material material)
+    private static Transform JointTransform(string name, Transform parent)
     {
-        GameObject part = GameObject.CreatePrimitive(primitive);
-        part.name = partName; part.layer = 2;
-        part.transform.SetParent(parent, false);
-        Collider collider = part.GetComponent<Collider>(); collider.enabled = false; Destroy(collider);
-        Renderer renderer = part.GetComponent<Renderer>(); renderer.sharedMaterial = material;
-        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-        return part.transform;
+        var joint = new GameObject(name); joint.layer = 2;
+        joint.transform.SetParent(parent, false);
+        return joint.transform;
     }
 
     private void CreateLeg(float side, float longitudinal)
@@ -311,9 +336,9 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         var leg = new Leg {
             hipLocal = new Vector3(side * .085f, .33f, longitudinal),
             restLocal = new Vector3(side * .105f, .022f, longitudinal),
-            upper = Part("Upper leg", PrimitiveType.Capsule, rig, bodyMaterial),
-            lower = Part("Lower leg", PrimitiveType.Capsule, rig, accentMaterial),
-            foot = Part("Contact foot", PrimitiveType.Cube, rig, bodyMaterial)
+            upper = JointTransform("Upper support guide", rig),
+            lower = JointTransform("Lower support guide", rig),
+            foot = JointTransform("Ground contact guide", rig)
         };
         leg.foot.localScale = new Vector3(.062f, .035f, .095f);
         legs.Add(leg);
@@ -327,16 +352,7 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         displayed.widthRatio = Mathf.Lerp(displayed.widthRatio, morphology.widthRatio, blend);
         displayed.bodyColor = Color.Lerp(displayed.bodyColor, morphology.bodyColor, blend);
         displayed.accentColor = Color.Lerp(displayed.accentColor, morphology.accentColor, blend);
-        // Colour is baked into the generated texture. White tint preserves photo-derived detail
-        // instead of multiplying an already-coloured texture by the old dark body colour.
-        bodyMaterial.color = Color.white; accentMaterial.color = Color.white;
-        if (bodyMaterial.HasProperty("_BaseColor")) bodyMaterial.SetColor("_BaseColor", Color.white);
-        if (accentMaterial.HasProperty("_BaseColor")) accentMaterial.SetColor("_BaseColor", Color.white);
-        // A short pulse makes the accepted surface/shape transition readable even
-        // in the backrooms' dim lighting, without adding renderers or colliders.
-        if (accentMaterial.HasProperty("_EmissionColor")) {
-            accentMaterial.SetColor("_EmissionColor", displayed.accentColor * EvolutionPulse * .85f);
-        }
+        cellRenderer.SetPalette(displayed.bodyColor, displayed.accentColor);
     }
 
     private void PoseRig(float dt)
@@ -384,10 +400,7 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
             AnimateFoot(leg, i, dt);
             if (!leg.swinging) ActiveFootContacts++;
         }
-        if (bodyDetails != null) {
-            bodyDetails.localPosition = new Vector3(0f, shoulder - .09f, 0f);
-            bodyDetails.localRotation = Quaternion.Euler(bodyLean, 0f, 0f);
-        }
+
     }
 
     private void SetArm(Transform arm, float side, float shoulder, float swing, bool bird)
@@ -397,7 +410,11 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         arm.localRotation = Quaternion.Euler(swing, 0f, side * (bird ? 4f : -2f));
     }
 
-    private float MotorResponse(int channel) => DreamMotionEvolution.MotorResponse(action, library.brain, neuralSenses, channel);
+    private float MotorResponse(int channel)
+    {
+        float learnedMotion = DreamMotionEvolution.MotorResponse(action, library.brain, neuralSenses, channel);
+        return Mathf.Clamp(learnedMotion * .62f + CellMotorOutput[channel] * .38f, -1f, 1f);
+    }
 
     private void AnimateFoot(Leg leg, int index, float dt)
     {
@@ -484,57 +501,14 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         int newSurfaceSignature = DreamSurfaceEvolution.Signature(candidate.surface);
         if (generatedSurface == null || newSurfaceSignature != surfaceSignature) {
             Texture2D replacement = DreamSurfaceEvolution.CreateTexture(candidate.surface, DreamSurfaceEvolution.TextureSize(candidate.surface));
-            replacement.name = "Dream creature generated surface / " + newSurfaceSignature;
-            BindSurface(bodyMaterial, replacement); BindSurface(accentMaterial, replacement);
+            replacement.name = "Dream cell surface / " + newSurfaceSignature;
+            cellRenderer.Material.SetTexture("_BaseMap", replacement);
             Texture2D previous = generatedSurface;
             generatedSurface = replacement; surfaceSignature = newSurfaceSignature;
             Release(previous);
         }
-        int newBodySignature = DreamBodyPlanEvolution.Signature(candidate.bodyPlan);
-        if (GeneratedDetailCount == 0 || newBodySignature != bodyPlanSignature) {
-            Mesh bodyMesh = DreamBodyPlanEvolution.CreateMesh(candidate.bodyPlan, DreamBodyAnchor.Body);
-            Mesh headMesh = DreamBodyPlanEvolution.CreateMesh(candidate.bodyPlan, DreamBodyAnchor.Head);
-            ReleaseDetails(ref bodyDetails, ref generatedBodyMesh);
-            ReleaseDetails(ref headDetails, ref generatedHeadMesh);
-            generatedBodyMesh = bodyMesh; generatedHeadMesh = headMesh;
-            bodyDetails = AttachDetails("Generated body structure", rig, bodyMesh);
-            headDetails = AttachDetails("Generated head structure", head, headMesh);
-            if (bodyDetails != null) {
-                float shoulder = (candidate.kind == DreamCreatureBodyKind.Quadruped ? .39f : candidate.kind == DreamCreatureBodyKind.Bird ? .47f : .58f) + (displayed.bodyRatio - 1f) * .055f;
-                bodyDetails.localPosition = new Vector3(0f, shoulder - .09f, 0f);
-                bodyDetails.localRotation = Quaternion.Euler(bodyLean, 0f, 0f);
-            }
-            bodyPlanSignature = newBodySignature;
-            GeneratedDetailCount = candidate.bodyPlan.instructions.Count;
-        }
-    }
-
-    private static void BindSurface(Material material, Texture2D texture)
-    {
-        material.mainTexture = texture;
-        if (material.HasProperty("_BaseMap")) material.SetTexture("_BaseMap", texture);
-        material.color = Color.white;
-        if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", Color.white);
-    }
-
-    private Transform AttachDetails(string objectName, Transform parent, Mesh mesh)
-    {
-        if (mesh == null) return null;
-        var part = new GameObject(objectName); part.layer = 2;
-        part.transform.SetParent(parent, false);
-        part.AddComponent<MeshFilter>().sharedMesh = mesh;
-        MeshRenderer renderer = part.AddComponent<MeshRenderer>(); renderer.sharedMaterial = accentMaterial;
-        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-        return part.transform;
-    }
-
-    private static void ReleaseDetails(ref Transform root, ref Mesh mesh)
-    {
-        if (root != null) {
-            // Destroy is deferred during play, so disable the obsolete renderer in the same frame.
-            root.gameObject.SetActive(false); Release(root.gameObject); root = null;
-        }
-        Release(mesh); mesh = null;
+        // Retained for old archive compatibility; the old attachment grammar is no longer rendered.
+        bodyPlanSignature = DreamBodyPlanEvolution.Signature(candidate.bodyPlan);
     }
 
     private static void Release(UnityEngine.Object resource)
@@ -545,9 +519,6 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
 
     private void OnDestroy()
     {
-        ReleaseDetails(ref bodyDetails, ref generatedBodyMesh);
-        ReleaseDetails(ref headDetails, ref generatedHeadMesh);
         Release(generatedSurface); generatedSurface = null;
-        Release(bodyMaterial); Release(accentMaterial); Release(darkMaterial);
     }
 }

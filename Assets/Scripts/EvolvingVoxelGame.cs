@@ -120,6 +120,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public BackroomsPersistentData backrooms;
         public AdaptiveEvolutionData adaptiveEvolution;
         public DreamCreaturePersistentData dreamCreatures;
+        public List<OutdoorCellCreatureData> outdoorCellCreatures;
         public DreamSceneCreationData dreamSceneCreation;
         public int legacyTerrainRadius;
     }
@@ -160,7 +161,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public float Phase;
     }
 
-    private const int SaveVersion = 16;
+    private const int SaveVersion = 18;
     private const int WorldRadius = 24;
     private const int MaxWorldRadius = 86;
     private const int WaterLevel = 8;

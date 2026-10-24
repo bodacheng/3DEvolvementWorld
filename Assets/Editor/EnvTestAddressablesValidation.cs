@@ -63,6 +63,7 @@ public static class EnvTestAddressablesValidation
             }
             if (world == null || !world.IsContentReady) return;
             if (!WorldAssets.IsReady || WorldAssets.GetLitTemplate().shader.name != "Universal Render Pipeline/Lit" ||
+                WorldAssets.GetCellTemplate().shader.name != "DreamRoom/CellBody" ||
                 WorldAssets.UIPrefab == null || WorldAssets.UIPrefab.GetComponent<DreamRoomUIView>() == null ||
                 WorldAssets.GetLitTemplate(true).shader != WorldAssets.GetLitTemplate().shader ||
                 !WorldAssets.GetLitTemplate(true).IsKeywordEnabled("_EMISSION") || world.OnlineReferencesEnabled)

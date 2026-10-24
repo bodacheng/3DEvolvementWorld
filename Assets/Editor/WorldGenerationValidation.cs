@@ -42,6 +42,8 @@ public static class WorldGenerationValidation
             DreamLearningChecks.ValidateAlgorithms();
             DreamSurfaceChecks.ValidateAlgorithms();
             DreamBodyCreationChecks.ValidateAlgorithms();
+            DreamCellBodyChecks.ValidateAlgorithms();
+            DreamBodyCreationChecks.ValidateCellAnatomyAlgorithms();
             EvolvingVoxelGame.ValidateDreamSceneCreationAlgorithms();
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             SessionState.SetInt(StageKey, 0);
@@ -69,6 +71,7 @@ public static class WorldGenerationValidation
             if (stage == 0)
             {
                 world.ValidateOutdoorRuntime(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
+                world.ValidateOutdoorCellCreatures();
                 PrecisionGenerationChecks.Run(world);
                 SessionState.SetInt(StageKey, 1);
                 nextCheck = EditorApplication.timeSinceStartup + 0.5;
@@ -126,6 +129,7 @@ public static class WorldGenerationValidation
             else if (stage == 39)
             {
                 DreamMotionChecks.ValidateRuntime();
+                DreamMotionChecks.ValidateCellAnatomyRuntime();
                 DreamNeuralChecks.ValidateRuntime();
                 DreamLearningChecks.ValidateRuntime();
                 DreamBodyCreationChecks.ValidateRuntime();
@@ -137,10 +141,18 @@ public static class WorldGenerationValidation
             {
                 DreamBodyCreationChecks.ValidateCleanup();
                 world.ValidateDreamCreationIntegration();
+                world.ValidateNearbyDreamCellRollback();
                 world.ValidateDreamSceneCreationRuntime();
                 world.ValidateWorldUIRuntime();
                 MobileControlChecks.ValidateRuntime();
+                world.BeginPhoneBackroomsTouchValidation();
                 SessionState.SetInt(StageKey, 41);
+                nextCheck = EditorApplication.timeSinceStartup + 0.5;
+            }
+            else if (stage == 41)
+            {
+                world.CompletePhoneBackroomsTouchValidation();
+                SessionState.SetInt(StageKey, 42);
                 nextCheck = EditorApplication.timeSinceStartup + 0.5;
             }
             else
@@ -152,6 +164,8 @@ public static class WorldGenerationValidation
                     world.PrepareDreamSceneCreationValidationView();
                     CaptureView("dream-scene-creation.png");
                     world.CaptureWorldUIValidationViews(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
+                    DreamCellVisualChecks.CaptureGallery(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
+                    DreamCellVisualChecks.CaptureLocomotion(Path.Combine(Path.GetTempPath(), "evolving-world-validation", "walk"));
                 }
                 world.ValidateAlbumDreamCleanup();
                 Finish(null);

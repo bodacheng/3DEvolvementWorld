@@ -263,6 +263,7 @@ public sealed partial class EvolvingVoxelGame
         monster = root.AddComponent<VoxelMonsterAgent>();
         CreatureGenome genome = CreateAdaptiveCreatureGenome(profile.Archetype, out int lineageSeed);
         monster.Initialize(this, profile.Archetype, spawnPosition, lineageSeed, genome);
+        ApplyPendingOutdoorCellBody(monster);
         monsters.Add(monster);
         return true;
     }
@@ -276,6 +277,9 @@ public sealed partial class EvolvingVoxelGame
         if (creatureLineageTimer < 60f) return;
         creatureLineageTimer = 0f;
         if (monsters.Count < GetDesiredMonsterCount()) { EnsureMonsterPopulation(false); return; }
+        // A replacement inherits the retiring organism. Do not consume a pending
+        // saved organism in its spawn hook only to overwrite that learned state.
+        if (pendingOutdoorCellBodies.Count > 0) return;
         VoxelMonsterAgent retiring = null;
         float farthest = 4.5f;
         foreach (VoxelMonsterAgent creature in monsters)
@@ -291,6 +295,9 @@ public sealed partial class EvolvingVoxelGame
         if (retiring == null) return;
         int countBefore = monsters.Count;
         if (!TrySpawnMonsterFromProfile(GetLeastRepresentedCreatureProfile(), out _) || monsters.Count <= countBefore) return;
+        // Morphology and useful local synapses belong to the continuing lineage.
+        // A new terrain/flight phenotype must not reset its acquired nervous system.
+        monsters[monsters.Count - 1].RestoreCellBody(retiring.CaptureCellBody(), retiring.CapturePreviousCellBody());
         monsters.Remove(retiring);
         retiring.gameObject.SetActive(false);
         Destroy(retiring.gameObject);
@@ -325,6 +332,7 @@ public sealed partial class EvolvingVoxelGame
         }
 
         monsters.Clear();
+        pendingOutdoorCellBodies.Clear();
         creatureLineageTimer = 0f;
     }
 

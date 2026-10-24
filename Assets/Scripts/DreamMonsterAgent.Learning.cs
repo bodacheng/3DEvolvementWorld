@@ -135,9 +135,14 @@ public sealed partial class DreamMonsterAgent
         // Perception for this frame already ran. Keep any new reacquisition bonus
         // for this frame's movement, even when the previous interval ends here.
         float newlyObservedSightReward = pendingSightReward;
-        if (learningEnabled && learningIntervalActive && learningIntervalTime >= .5f)
+        if (learningEnabled && learningIntervalActive && learningIntervalTime >= .5f) {
+            float actualReward = Mathf.Clamp(learningReward, -2f, 2f);
             DreamExperienceLearning.RecordTransition(library, intervalObservation, intervalBehavior,
-                intervalMotionSignature, Mathf.Clamp(learningReward, -2f, 2f), after, learningIntervalTime);
+                intervalMotionSignature, actualReward, after, learningIntervalTime);
+            // The same measured progress/collision/player/environment outcome trains
+            // local cell synapses. Appearance mutations do not grant a learning reward.
+            cellNetwork.ApplyReward(actualReward, learningIntervalTime);
+        }
         DiscardLearningInterval();
         pendingSightReward = newlyObservedSightReward;
     }

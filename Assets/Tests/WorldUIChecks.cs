@@ -148,6 +148,7 @@ public sealed partial class EvolvingVoxelGame
             RefreshWorldUI();
             ValidateWorldUIHud();
             ValidateAuthoredUIAndMobileControls();
+            ValidatePhoneTouchPipeline();
         }
         finally
         {
@@ -360,6 +361,14 @@ public sealed partial class EvolvingVoxelGame
         RequireGeneration(scroll != null && scroll.vertical && !scroll.horizontal && scroll.viewport != null &&
             scroll.content != null && scroll.viewport.GetComponent<RectMask2D>() != null,
             panel.name + " cannot scroll overflowing content inside its viewport");
+        if (!bottomControl.IsChildOf(scroll.content)) {
+            // Closing/cancelling must remain visible in the authored fixed footer,
+            // independently of the scroll position of long consent/review text.
+            Vector3 fixedCenter = panel.InverseTransformPoint(bottomControl.TransformPoint(bottomControl.rect.center));
+            RequireGeneration(panel.rect.Contains(fixedCenter) && bottomControl.rect.height >= 44f,
+                panel.name + " fixed footer action is not visible and touchable");
+            return;
+        }
         LayoutRebuilder.ForceRebuildLayoutImmediate(scroll.content);
         Canvas.ForceUpdateCanvases();
         scroll.verticalNormalizedPosition = 0;

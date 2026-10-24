@@ -23,6 +23,7 @@ public static class EnvTestAddressables
         EnsureFolder(WorldAssets.ContentRoot + "/Materials");
         MigrateMaterial("WorldLitOpaque");
         MigrateMaterial("WorldLitEmissive");
+        EnsureCellMaterial();
 
         AddressableAssetSettings settings = AddressableAssetSettingsDefaultObject.GetSettings(true);
         if (settings == null) throw new BuildFailedException("Addressables settings could not be created.");
@@ -67,6 +68,7 @@ public static class EnvTestAddressables
             string address = path == WorldAssets.OpaquePath ? WorldAssets.OpaqueAddress :
                 path == WorldAssets.EmissivePath ? WorldAssets.EmissiveAddress :
                 path == WorldAssets.UIPrefabPath ? WorldAssets.UIPrefabAddress :
+                path == WorldAssets.CellMaterialPath ? WorldAssets.CellMaterialAddress :
                 path.Substring(WorldAssets.ContentRoot.Length + 1);
             entry.SetAddress(address, false);
             entry.SetLabel("local", true, false, false);
@@ -116,6 +118,11 @@ public static class EnvTestAddressables
         if (ui == null || ui.GetComponent<DreamRoomUIView>() == null || uiEntry == null || uiEntry.address != WorldAssets.UIPrefabAddress)
             throw new BuildFailedException("Author the UI prefab and register its local Addressables entry: " + WorldAssets.UIPrefabPath);
         DreamRoomUIPrefabAuthoring.ValidatePrefab(ui);
+        Material cell = AssetDatabase.LoadAssetAtPath<Material>(WorldAssets.CellMaterialPath);
+        AddressableAssetEntry cellEntry = settings.FindAssetEntry(AssetDatabase.AssetPathToGUID(WorldAssets.CellMaterialPath));
+        if (cell == null || cell.shader == null || cell.shader.name != "DreamRoom/CellBody" ||
+            cellEntry == null || cellEntry.address != WorldAssets.CellMaterialAddress)
+            throw new BuildFailedException("Cell creature shader/material must be retained in local Addressables.");
         foreach (string guid in AssetDatabase.FindAssets(string.Empty, new[] { WorldAssets.ContentRoot }))
         {
             if (!AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(guid)) && settings.FindAssetEntry(guid) == null)
@@ -140,6 +147,17 @@ public static class EnvTestAddressables
         if (entry == null || entry.address != address || material == null || material.shader == null ||
             material.shader.name != "Universal Render Pipeline/Lit" || material.IsKeywordEnabled("_EMISSION") != emission)
             throw new BuildFailedException("Local material or required URP shader variant is invalid: " + path);
+    }
+
+    private static void EnsureCellMaterial()
+    {
+        if (AssetDatabase.LoadAssetAtPath<Material>(WorldAssets.CellMaterialPath) != null) return;
+        Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(WorldAssets.CellShaderPath);
+        if (shader == null) throw new BuildFailedException("Cell body shader is missing: " + WorldAssets.CellShaderPath);
+        var material = new Material(shader) { name = WorldAssets.CellMaterialAddress };
+        material.SetColor("_BaseColor", Color.white);
+        material.SetFloat("_GlowStrength", 1.5f);
+        AssetDatabase.CreateAsset(material, WorldAssets.CellMaterialPath);
     }
 
     private static void MigrateMaterial(string name)

@@ -389,9 +389,13 @@ public sealed partial class EvolvingVoxelGame
     public bool RollbackAdaptiveEvolution()
     {
         EnsureAdaptiveEvolution();
-        if (!AdaptiveGeneratorSearch.IsValid(adaptiveEvolution.previous)) return false;
-        adaptiveEvolution.champion = AdaptiveGeneratorSearch.Clone(adaptiveEvolution.previous);
-        adaptiveEvolution.previous = null;
+        bool restored = RollbackOutdoorCellCreatures();
+        if (AdaptiveGeneratorSearch.IsValid(adaptiveEvolution.previous)) {
+            adaptiveEvolution.champion = AdaptiveGeneratorSearch.Clone(adaptiveEvolution.previous);
+            adaptiveEvolution.previous = null;
+            restored = true;
+        }
+        if (!restored) return false;
         if (adaptiveEvolution.rollbacks < int.MaxValue) adaptiveEvolution.rollbacks++;
         adaptiveEvolution.paused = true;
         adaptiveTrainingMetrics = AdaptiveGeneratorSearch.Measure(adaptiveEvolution.champion, worldSeed, false);

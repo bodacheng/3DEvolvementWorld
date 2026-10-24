@@ -43,13 +43,14 @@ public sealed class DreamMobileControls : MonoBehaviour
         if (ascend != null) ascend.ResetInput();
     }
 
-    // The InputSystem can retire event data without sending pointer-up when its
-    // module is disabled or a device disappears. It clears pointerPress/device in
-    // that same event object; checking ownership also catches disable/enable in one frame.
+    // The UI module reuses one event object for left, right and middle buttons.
+    // Its pointerPress is therefore normally null after processing a real touch;
+    // it is NOT a persistent ownership flag. Only the stable pointer/device identity
+    // is safe to inspect. ResetPointers clears device when a module retires a pointer.
     internal static bool PointerWasRemoved(PointerEventData data, GameObject owner, int pointerId)
     {
         if (!(data is ExtendedPointerEventData extended)) return false;
-        return extended.device == null || !extended.device.added || extended.pointerId != pointerId || extended.pointerPress != owner;
+        return extended.device == null || !extended.device.added || extended.pointerId != pointerId;
     }
 
     private void ValidatePointerOwnership()

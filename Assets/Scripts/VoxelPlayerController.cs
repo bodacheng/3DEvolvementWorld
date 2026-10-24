@@ -40,6 +40,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private bool inputEnabled = true;
     private bool isInitialized;
     private DreamMobileControls mobileControls;
+    private DreamRoomUIView mobileControlsView;
     private Vector2 mobileMoveInput;
     private Vector2 mobileLookInput;
     private bool mouseGestureOwnedByUI;
@@ -48,12 +49,16 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private static EventSystem uiPointerEventSystem;
     private float WorldScale => world != null ? world.WorldUnitScale : 1f;
     public float ViewYaw => cameraYaw;
+    private bool UsesTouchControls => Application.isMobilePlatform ||
+        (mobileControls != null && (mobileControls.isActiveAndEnabled ||
+            (mobileControlsView != null && mobileControlsView.UsesTouchControls)));
 
     public void SetMobileControls(DreamMobileControls controls)
     {
         if (mobileControls == controls) return;
         mobileControls?.ResetInput();
         mobileControls = controls;
+        mobileControlsView = controls != null ? controls.GetComponentInParent<DreamRoomUIView>(true) : null;
         mobileControls?.ResetInput();
         mobileMoveInput = mobileLookInput = Vector2.zero;
     }
@@ -75,7 +80,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
         mobileMoveInput = Vector2.zero;
         mobileLookInput = Vector2.zero;
         mobileControls?.ResetInput();
-        LockCursor(shouldEnable && !mouseGestureOwnedByUI && !IsTextInputFocused());
+        LockCursor(shouldEnable && !UsesTouchControls && !mouseGestureOwnedByUI && !IsTextInputFocused());
         if (shouldEnable)
         {
             cameraYaw = transform.eulerAngles.y;
@@ -88,7 +93,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private void Update()
     {
         if (!isInitialized) return;
-        if (Application.isMobilePlatform) { mouseGestureOwnedByUI = false; return; }
+        if (UsesTouchControls) { mouseGestureOwnedByUI = false; return; }
         // Capture ownership before EventSystem can hide a panel in response to this press.
         Mouse mouse = Mouse.current;
         if (mouse == null || !mouse.leftButton.isPressed)
@@ -205,7 +210,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private bool HandleCursorState()
     {
-        if (Application.isMobilePlatform) return false;
+        if (UsesTouchControls) {
+            if (Cursor.lockState != CursorLockMode.None || !Cursor.visible) LockCursor(false);
+            return false;
+        }
         Keyboard keyboard = Keyboard.current;
         Mouse mouse = Mouse.current;
         if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame)
@@ -230,12 +238,12 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void HandleLook()
     {
-        if (!world.CursorLocked && !Application.isMobilePlatform)
+        if (!world.CursorLocked && !UsesTouchControls)
         {
             return;
         }
 
-        Vector2 lookDelta = Application.isMobilePlatform ? mobileLookInput : lookAction.ReadValue<Vector2>() * LookSensitivity;
+        Vector2 lookDelta = UsesTouchControls ? mobileLookInput : lookAction.ReadValue<Vector2>() * LookSensitivity;
         cameraYaw += lookDelta.x;
         cameraPitch = Mathf.Clamp(cameraPitch - lookDelta.y, world.IsFirstPersonWorld ? -78f : -20f, world.IsFirstPersonWorld ? 78f : 58f);
     }
@@ -269,7 +277,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
     private void HandleMovement(bool allowControls)
     {
         Vector2 moveInput = !allowControls ? Vector2.zero :
-            Application.isMobilePlatform ? mobileMoveInput : moveAction.ReadValue<Vector2>();
+            UsesTouchControls ? mobileMoveInput : moveAction.ReadValue<Vector2>();
         Vector3 cameraForward = Vector3.ProjectOnPlane(playerCamera.transform.forward, Vector3.up).normalized;
         Vector3 cameraRight = Vector3.ProjectOnPlane(playerCamera.transform.right, Vector3.up).normalized;
         Vector3 moveDirection = (cameraForward * moveInput.y + cameraRight * moveInput.x);
@@ -280,10 +288,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
         }
 
         float worldScale = WorldScale;
-        bool isSprinting = allowControls && (Application.isMobilePlatform
+        bool isSprinting = allowControls && (UsesTouchControls
             ? mobileControls != null && mobileControls.IsSprinting : sprintAction.IsPressed());
         float speed = (isSprinting ? SprintSpeed : WalkSpeed) * worldScale;
-        bool isHoldingLift = allowControls && !world.IsFirstPersonWorld && (Application.isMobilePlatform
+        bool isHoldingLift = allowControls && !world.IsFirstPersonWorld && (UsesTouchControls
             ? mobileControls != null && mobileControls.IsAscending : jumpAction.IsPressed());
         float previousHeight = transform.position.y;
 
@@ -384,10 +392,10 @@ public sealed class VoxelPlayerController : MonoBehaviour
 
     private void SampleTouchControls()
     {
-        mobileMoveInput = Application.isMobilePlatform && mobileControls != null
+        mobileMoveInput = UsesTouchControls && mobileControls != null
             ? mobileControls.MoveInput : Vector2.zero;
         Vector2 look = mobileControls != null ? mobileControls.ConsumeLookDelta() : Vector2.zero;
-        mobileLookInput = Application.isMobilePlatform ? look : Vector2.zero;
+        mobileLookInput = UsesTouchControls ? look : Vector2.zero;
     }
 
     public static bool IsPointerOverUI(Vector2 screenPosition)

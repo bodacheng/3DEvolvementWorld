@@ -33,6 +33,18 @@ MonoBehaviour:
     m_SerializedLabels:
     - local
     FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: b0d13c256d1c425d85766767efe7b3d3
+    m_Address: Shaders/DreamCellBody.shader
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - local
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: d67913399f56e4dd5882bb6341006c63
+    m_Address: DreamCellBody
+    m_ReadOnly: 0
+    m_SerializedLabels:
+    - local
+    FlaggedDuringContentUpdateRestriction: 0
   m_ReadOnly: 0
   m_Settings: {fileID: 11400000, guid: 5e8771bfaddb44769b6b81a601d1eea1, type: 2}
   m_SchemaSet:
