@@ -217,7 +217,10 @@ public sealed partial class EvolvingVoxelGame
                 PersistentWorldData data = JsonUtility.FromJson<PersistentWorldData>(File.ReadAllText(path));
                 // JsonUtility can materialize an empty inline object for a null
                 // serializable field. A real imported recipe has source photos.
-                if (data?.keywordProfile?.albumDream?.sourcePhotoCount > 0) File.Delete(path);
+                if (data?.keywordProfile?.albumDream?.sourcePhotoCount > 0) {
+                    DeleteDreamCreatureArchive(data.dreamCreatures?.archiveId);
+                    File.Delete(path);
+                }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {

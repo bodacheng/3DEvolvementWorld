@@ -33,6 +33,7 @@ public static class WorldGenerationValidation
         if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
         try
         {
+            DreamRoomUIPrefabAuthoring.UpgradeExplorationMap();
             EnvTestAddressables.ConfigureLocal();
             EvolvingVoxelGame.ValidateGeneratorAlgorithms();
             EvolvingVoxelGame.ValidateAlbumDreamAlgorithms();
@@ -43,6 +44,8 @@ public static class WorldGenerationValidation
             DreamSurfaceChecks.ValidateAlgorithms();
             DreamBodyCreationChecks.ValidateAlgorithms();
             DreamCellBodyChecks.ValidateAlgorithms();
+            DreamAdaptiveMorphologyChecks.ValidateAlgorithms();
+            EvolvingVoxelGame.ValidateExplorationMapAlgorithms();
             DreamBodyCreationChecks.ValidateCellAnatomyAlgorithms();
             EvolvingVoxelGame.ValidateDreamSceneCreationAlgorithms();
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -130,6 +133,9 @@ public static class WorldGenerationValidation
             {
                 DreamMotionChecks.ValidateRuntime();
                 DreamMotionChecks.ValidateCellAnatomyRuntime();
+                DreamAppendageRuntimeChecks.RunAll();
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "-captureWorld") >= 0)
+                    DreamAdaptiveVisualChecks.CaptureGallery(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
                 DreamNeuralChecks.ValidateRuntime();
                 DreamLearningChecks.ValidateRuntime();
                 DreamBodyCreationChecks.ValidateRuntime();
@@ -141,6 +147,8 @@ public static class WorldGenerationValidation
             {
                 DreamBodyCreationChecks.ValidateCleanup();
                 world.ValidateDreamCreationIntegration();
+                world.ValidateDreamCreatureArchive();
+                world.ValidateExplorationMapRuntime();
                 world.ValidateNearbyDreamCellRollback();
                 world.ValidateDreamSceneCreationRuntime();
                 world.ValidateWorldUIRuntime();
@@ -164,6 +172,7 @@ public static class WorldGenerationValidation
                     world.PrepareDreamSceneCreationValidationView();
                     CaptureView("dream-scene-creation.png");
                     world.CaptureWorldUIValidationViews(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
+                    world.CaptureExplorationMapValidationViews(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
                     DreamCellVisualChecks.CaptureGallery(Path.Combine(Path.GetTempPath(), "evolving-world-validation"));
                     DreamCellVisualChecks.CaptureLocomotion(Path.Combine(Path.GetTempPath(), "evolving-world-validation", "walk"));
                 }

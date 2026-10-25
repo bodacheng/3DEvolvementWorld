@@ -35,8 +35,10 @@ public static class DreamCellBodyChecks
             foreach (DreamCell cell in evolving.cells) if (bindPositions.TryGetValue(cell.id, out Vector3 position))
                 Require(cell.position == position, "growth randomly rearranged an established anatomical binding");
         }
-        Require(accepted >= 30 && evolving.cells.Count > original.cells.Count && evolving.cells.Count <= DreamCellBodyEvolution.MaximumCells &&
-            DreamCellBodyEvolution.Signature(evolving) != firstSignature, "visible cell topology did not continue evolving");
+        Require(accepted >= 10 && evolving.cells.Count > original.cells.Count && evolving.cells.Count <= DreamCellBodyEvolution.MaximumCells &&
+            DreamCellBodyEvolution.Signature(evolving) != firstSignature, "anatomical development did not reach its bounded cell budget");
+        Require(evolving.adaptation.appendages.Count == 0 && evolving.adaptation.retained == 0,
+            "unobserved mature anatomy fabricated a useful adaptive appendage");
         Require(evolving.trials == evolving.accepted + evolving.rejected, "cell proposal accounting changed");
         evolving.gaitPhase = .37f; evolving.walkingAmount = .42f; evolving.headYaw = 12f;
         DreamCellBodyGenome isolated = DreamCellBodyEvolution.Clone(evolving);
@@ -64,7 +66,7 @@ public static class DreamCellBodyChecks
         ValidateConduction(original);
         ValidateOutcomeLearning(original);
         ValidateSteadyStateAllocation(original);
-        Debug.Log("DREAM_CELL_BODY_ALGORITHMS_PASS: 600–1536 bounded tiny cells, seeded connected anatomical bodies, 36 anatomical development/refinement steps, inherited learned edges, localized causal signal propagation, outcome-dependent plasticity/motor response, pause, exact JSON replay and allocation-free steady signal/validation ticks.");
+        Debug.Log("DREAM_CELL_BODY_ALGORITHMS_PASS: 600–1536 bounded tiny cells, seeded anatomical development, no fabricated useful organs without outcomes, inherited learned edges, localized causal signal propagation, outcome-dependent plasticity/motor response, pause, exact JSON replay and allocation-free steady signal/validation ticks.");
     }
 
     private static void ValidateConduction(DreamCellBodyGenome source)

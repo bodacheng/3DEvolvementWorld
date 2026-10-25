@@ -91,13 +91,13 @@ public sealed partial class EvolvingVoxelGame
             foreach (VoxelMonsterAgent agent in monsters) for (int frame = 0; frame < 310; frame++) agent.Tick(.02f);
             List<OutdoorCellCreatureData> before = CaptureOutdoorCellCreatures();
             var signatures = new List<string>();
-            foreach (OutdoorCellCreatureData saved in before) signatures.Add(JsonUtility.ToJson(saved.body) + "|" + JsonUtility.ToJson(saved.previous));
+            foreach (OutdoorCellCreatureData saved in before) signatures.Add(OutdoorCellArchiveSignature(saved));
             PersistStateIfNeeded(true);
             RequireGeneration(TryLoadPersistentWorld(), "cellular outdoor save failed to reload");
             List<OutdoorCellCreatureData> after = CaptureOutdoorCellCreatures();
             RequireGeneration(after.Count == before.Count, "outdoor reload lost cell organisms when rebuilding the population");
             foreach (OutdoorCellCreatureData saved in after)
-                RequireGeneration(signatures.Remove(JsonUtility.ToJson(saved.body) + "|" + JsonUtility.ToJson(saved.previous)),
+                RequireGeneration(signatures.Remove(OutdoorCellArchiveSignature(saved)),
                     "outdoor reload changed acquired synapses, cell topology or rollback checkpoint");
             RequireGeneration(signatures.Count == 0, "outdoor reload omitted a learned cell lineage");
             var rollbackExpected = new List<string>();
@@ -118,5 +118,9 @@ public sealed partial class EvolvingVoxelGame
             DestroyImmediate(floor);
         }
     }
+
+    private static string OutdoorCellArchiveSignature(OutdoorCellCreatureData saved) =>
+        saved.individualId + "|" + saved.branchSeed + "|" + saved.encounters + "|" +
+        JsonUtility.ToJson(saved.body) + "|" + JsonUtility.ToJson(saved.previous);
 }
 #endif

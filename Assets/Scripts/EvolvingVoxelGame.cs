@@ -122,6 +122,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public DreamCreaturePersistentData dreamCreatures;
         public List<OutdoorCellCreatureData> outdoorCellCreatures;
         public DreamSceneCreationData dreamSceneCreation;
+        public DreamExplorationMapData explorationMap;
         public int legacyTerrainRadius;
     }
 
@@ -161,7 +162,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         public float Phase;
     }
 
-    private const int SaveVersion = 18;
+    private const int SaveVersion = 19;
     private const int WorldRadius = 24;
     private const int MaxWorldRadius = 86;
     private const int WaterLevel = 8;
@@ -416,6 +417,7 @@ public sealed partial class EvolvingVoxelGame : MonoBehaviour
         evolutionTimer += Time.deltaTime;
         autosaveTimer += Time.deltaTime;
         statusMessageTimer = Mathf.Max(0f, statusMessageTimer - Time.deltaTime);
+        TickExplorationMap();
 
         if (IsBackroomsWorld)
         {

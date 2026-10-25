@@ -59,6 +59,10 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
     public int BodyPlanSignature => bodyPlanSignature;
     public int GeneratedDetailCount => CellCount;
     public int CellCount => cellNetwork?.CellCount ?? 0;
+    public int AppendageCount => cellNetwork?.AppendageCount ?? 0;
+    public int TrainedAppendageCount => cellNetwork?.TrainedAppendageCount ?? 0;
+    public int AppendageUseCount => cellNetwork?.AppendageUseCount ?? 0;
+    public int AppendageProbeCount => cellNetwork?.AppendageProbeCount ?? 0;
     public int CellLinkCount => cellNetwork?.Genome.links.Count ?? 0;
     public int CellLearningUpdates => cellNetwork?.Genome.learningUpdates ?? 0;
     public int CellBodySignature => DreamCellBodyEvolution.Signature(cellNetwork?.Genome);
@@ -148,7 +152,8 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         bool cellsChanged = DreamCellBodyEvolution.Signature(candidate.cellBody) != DreamCellBodyEvolution.Signature(morphology.cellBody) ||
             !Mathf.Approximately(candidate.cellBody.maturity, morphology.cellBody.maturity) || candidate.cellBody.anatomy != morphology.cellBody.anatomy;
         bool networkChanged = DreamCellBodyEvolution.StructuralSignature(candidate.cellBody) !=
-            DreamCellBodyEvolution.StructuralSignature(morphology.cellBody);
+            DreamCellBodyEvolution.StructuralSignature(morphology.cellBody) ||
+            candidate.cellBody.generation != cellNetwork.Genome.generation || candidate.cellBody.trials != cellNetwork.Genome.trials;
         if (cellsChanged || networkChanged || !preserveCellLearning) {
             var replacement = new DreamCellNetwork(cellNetwork.Capture());
             replacement.ApplyGenome(candidate.cellBody, preserveCellLearning);
@@ -162,8 +167,9 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         morphology = candidate;
         library = DreamMotionEvolution.Clone(motion);
         DiscardLearningInterval();
-        // The active pose finishes its transition. Newly accepted actions enter subsequent choices.
-        behaviorTime = Mathf.Min(behaviorTime, .8f);
+        // Finish the currently executed action naturally. Frequent structural
+        // proposals must not interrupt a matched organ trial every 0.8 seconds;
+        // new library actions become available at the next normal choice.
         return true;
     }
 
@@ -192,12 +198,18 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         }
         BeginLearningInterval();
         Vector3 previousPosition = transform.position;
+        float previousYaw = transform.eulerAngles.y;
+        cellNetwork.ProbeAppendages(transform, dt);
         int previousCollisionStops = CollisionStops;
         actionTime += dt;
         MoveRoot(dt, waypoint, hasWaypoint);
         RecordLearningOutcome(dt, previousPosition, previousCollisionStops, waypoint, hasWaypoint, observerVisible);
         float moved = Vector3.ProjectOnPlane(transform.position - previousPosition, Vector3.up).magnitude;
         cellNetwork.SetLocomotion(moved, Speed, dt, IsGrounded);
+        int goalSignature = unchecked(AppliedMotionSignature * 397 ^ Mathf.RoundToInt(waypoint.x * 2f) * 31 ^ Mathf.RoundToInt(waypoint.z * 2f));
+        cellNetwork.RecordAppendageFeedback(dt, lastAppendageRewardRate, moved,
+            Mathf.DeltaAngle(previousYaw, transform.eulerAngles.y) * Mathf.Deg2Rad / dt,
+            CollisionStops > previousCollisionStops || stuckTime > .2f, goalSignature, learningEnabled);
         PoseRig(dt);
         cellRenderer.Tick(dt, EvolutionPulse);
     }
@@ -222,6 +234,8 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         action = DreamExperienceLearning.SelectMotion(library, behavior, LatestLearningObservation, (float)random.NextDouble());
         actionTime = 0f;
         behaviorTime = action.holdSeconds;
+        if (cellNetwork.Genome.adaptation.pending.active)
+            behaviorTime = Mathf.Clamp(Mathf.Max(behaviorTime, DreamAppendageLearning.WindowSeconds * 4f + .2f), 2f, 12f);
         library.actionsPerformed = Math.Min(int.MaxValue - 1, library.actionsPerformed + 1);
         int signature = DreamMotionEvolution.Signature(action);
         var performed = new List<int>(library.performedSignatures ?? new int[0]);
@@ -243,20 +257,23 @@ public sealed partial class DreamMonsterAgent : MonoBehaviour
         float desiredSpeed = hasWaypoint && movingBehavior && supported && distance > .035f ? action.speed : 0f;
         // Neural motor output only scales down a validated gait; it cannot raise its speed limit.
         desiredSpeed *= Mathf.Lerp(.72f, 1f, (MotorResponse(3) + 1f) * .5f);
+        desiredSpeed = Mathf.Min(action.speed, desiredSpeed * cellNetwork.AppendageSpeedMultiplier);
         if (CurrentBehavior == DreamMonsterBehavior.Stalk) desiredSpeed *= .65f;
         if (CurrentBehavior == DreamMonsterBehavior.Forage) desiredSpeed *= .8f;
+        // New sensory/reaching appendages can steer away from an actual probe hit.
+        Vector3 drivenDirection = Quaternion.Euler(0f, cellNetwork.AppendageSteering * 40f, 0f) * offset;
         // Slow before turns: planted contacts stay close enough to the articulated legs.
         if (desiredSpeed > 0f) {
-            float angle = Vector3.SignedAngle(transform.forward, offset, Vector3.up);
+            float angle = Vector3.SignedAngle(transform.forward, drivenDirection, Vector3.up);
             // Cell conduction changes turning response, but never overrides the navigator
             // or raises the already validated rotation and acceleration limits.
             float cellularTurn = Mathf.Lerp(.72f, 1f, (CellMotorOutput.x + 1f) * .5f);
-            float desiredTurn = Mathf.Clamp(angle * 2.8f * cellularTurn, -75f, 75f);
+            float desiredTurn = Mathf.Clamp(angle * 2.8f * cellularTurn * cellNetwork.AppendageTurnMultiplier, -75f, 75f);
             turnVelocity = Mathf.MoveTowards(turnVelocity, desiredTurn, 190f * dt);
             transform.Rotate(0f, Mathf.Clamp(turnVelocity * dt, -Mathf.Abs(angle), Mathf.Abs(angle)), 0f);
             desiredSpeed *= Mathf.Clamp01(1f - Mathf.Abs(angle) / 125f);
         } else turnVelocity = Mathf.MoveTowards(turnVelocity, 0f, 190f * dt);
-        Vector3 desired = distance > .001f ? offset / distance * desiredSpeed : Vector3.zero;
+        Vector3 desired = distance > .001f ? drivenDirection.normalized * desiredSpeed : Vector3.zero;
         planarVelocity = Vector3.MoveTowards(planarVelocity, desired, DreamMotionEvolution.MaximumAcceleration * dt);
         Vector3 horizontal = planarVelocity * dt;
         if (horizontal.magnitude > distance && hasWaypoint) horizontal = offset;

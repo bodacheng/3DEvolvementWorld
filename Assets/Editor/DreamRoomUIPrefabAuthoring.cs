@@ -16,6 +16,71 @@ public static class DreamRoomUIPrefabAuthoring
     public const string PrefabPath = "Assets/LocalContent/UI/DreamRoomUI.prefab";
     public const string ScenePath = "Assets/Scenes/SampleScene.unity";
 
+    [MenuItem("Tools/DreamRoom UI/Upgrade Exploration Map")]
+    public static void UpgradeExplorationMap()
+    {
+        GameObject root = PrefabUtility.LoadPrefabContents(PrefabPath);
+        try {
+            UpgradeExplorationMap(root.GetComponent<DreamRoomUIView>());
+            ValidatePrefab(root);
+            PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
+        }
+        finally { PrefabUtility.UnloadPrefabContents(root); }
+        AssetDatabase.SaveAssets();
+        Debug.Log("UI_EXPLORATION_MAP_UPGRADE_PASS: authored map viewport/actions added to existing Addressables prefab; designer hierarchy preserved");
+    }
+
+    private static void UpgradeExplorationMap(DreamRoomUIView view)
+    {
+        // Repair early-authored assets as well as newly added graphics without
+        // recreating the existing panel or overwriting designer adjustments.
+        if (view.uiMapGraphic != null && view.uiMapGraphic.GetComponent<CanvasRenderer>() == null)
+            view.uiMapGraphic.gameObject.AddComponent<CanvasRenderer>();
+        // Idempotent: never replace a map panel that a designer has already edited.
+        if (view.uiMapRoot != null && view.uiMapGraphic != null && view.uiOpenMap != null) return;
+        view.uiOpenMap = DreamUGUI.Button(view.uiToolbar, "OpenExplorationMap", "地图 [M]", null, 44f);
+        view.uiMapRoot = DreamUGUI.Rect(view.uiSafeArea, "ExplorationMap"); DreamUGUI.Stretch(view.uiMapRoot);
+        Image background = view.uiMapRoot.gameObject.AddComponent<Image>(); background.color = new Color(.025f, .045f, .06f, .98f); background.raycastTarget = true;
+        RectTransform header = DreamUGUI.Row(view.uiMapRoot, "MapHeader", 46f);
+        MapTopRow(header, 12f, 46f);
+        Text title = DreamUGUI.Text(header, "MapTitle", "探索地图", 24); title.alignment = TextAnchor.MiddleLeft;
+        view.uiCloseMap = DreamUGUI.Button(header, "CloseMap", "关闭地图 ×", null, 46f);
+        LayoutElement close = view.uiCloseMap.GetComponent<LayoutElement>(); close.flexibleWidth = 0f; close.preferredWidth = 152f;
+        view.uiMapStatus = DreamUGUI.Text(view.uiMapRoot, "MapStatus", "北 ↑  ·  当前位置与已探索区域", 16);
+        RectTransform status = view.uiMapStatus.rectTransform;
+        status.anchorMin = new Vector2(0f, 1f); status.anchorMax = Vector2.one; status.pivot = new Vector2(.5f, 1f);
+        status.anchoredPosition = new Vector2(0f, -66f); status.sizeDelta = new Vector2(-32f, 50f);
+        RectTransform viewport = DreamUGUI.Rect(view.uiMapRoot, "MapViewport"); DreamUGUI.Stretch(viewport);
+        viewport.offsetMin = new Vector2(16f, 136f); viewport.offsetMax = new Vector2(-16f, -120f);
+        viewport.gameObject.AddComponent<RectMask2D>();
+        RectTransform picture = DreamUGUI.Rect(viewport, "ExploredRoomsAndTrail"); DreamUGUI.Stretch(picture);
+        view.uiMapGraphic = picture.gameObject.AddComponent<DreamExplorationMapGraphic>(); view.uiMapGraphic.raycastTarget = true;
+        RectTransform actions = DreamUGUI.Row(view.uiMapRoot, "MapActions", 46f);
+        actions.anchorMin = Vector2.zero; actions.anchorMax = new Vector2(1f, 0f); actions.pivot = new Vector2(.5f, 0f);
+        actions.anchoredPosition = new Vector2(0f, 78f); actions.sizeDelta = new Vector2(-32f, 46f);
+        actions.GetComponent<HorizontalLayoutGroup>().spacing = 6f;
+        view.uiMapZoomOut = DreamUGUI.Button(actions, "ZoomOut", "−", null, 46f);
+        view.uiMapZoomIn = DreamUGUI.Button(actions, "ZoomIn", "+", null, 46f);
+        foreach (Button button in new[] { view.uiMapZoomOut, view.uiMapZoomIn }) {
+            LayoutElement element = button.GetComponent<LayoutElement>(); element.flexibleWidth = 0f; element.preferredWidth = 46f;
+        }
+        view.uiMapCenter = DreamUGUI.Button(actions, "CenterOnPlayer", "我的位置", null, 46f);
+        view.uiMapMarker = DreamUGUI.Button(actions, "MarkCurrentPosition", "标记这里", null, 46f);
+        view.uiMapClearMarker = DreamUGUI.Button(actions, "ClearMarker", "清除路标", null, 46f);
+        view.uiMapHome = DreamUGUI.Button(actions, "RouteToSpawn", "起点路线", null, 46f);
+        view.uiMapLegend = DreamUGUI.Text(view.uiMapRoot, "MapLegend", "青色：你  ·  绿色：起点  ·  橙色：路标  ·  黄色：返回路线", 14);
+        RectTransform legend = view.uiMapLegend.rectTransform;
+        legend.anchorMin = Vector2.zero; legend.anchorMax = new Vector2(1f, 0f); legend.pivot = new Vector2(.5f, 0f);
+        legend.anchoredPosition = new Vector2(0f, 12f); legend.sizeDelta = new Vector2(-32f, 56f);
+        view.uiMapRoot.gameObject.SetActive(false);
+    }
+
+    private static void MapTopRow(RectTransform row, float y, float height)
+    {
+        row.anchorMin = new Vector2(0f, 1f); row.anchorMax = Vector2.one; row.pivot = new Vector2(.5f, 1f);
+        row.anchoredPosition = new Vector2(0f, -y); row.sizeDelta = new Vector2(-32f, height);
+    }
+
     [MenuItem("Tools/DreamRoom UI/Upgrade Touch Navigation")]
     public static void UpgradeTouchNavigation()
     {
@@ -147,6 +212,7 @@ public static class DreamRoomUIPrefabAuthoring
             BuildWorldHUD(view, view.uiSafeArea);
             BuildMobileControls(view);
             UpgradeTouchNavigation(view);
+            UpgradeExplorationMap(view);
             AuthorLayout(view);
             view.uiLoadingRoot.gameObject.SetActive(false);
             view.uiAlbumRoot.gameObject.SetActive(false);

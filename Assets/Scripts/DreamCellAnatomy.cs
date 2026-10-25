@@ -128,7 +128,7 @@ public static class DreamCellAnatomy
             foreach (Vector3Int direction in Directions) if (sites.TryGetValue(site.site + direction, out DreamCell neighbor) && degrees[neighbor.id] < 6) attachment = true;
             if (!attachment) continue;
             int id = body.nextCellId++;
-            var cell = new DreamCell { id = id, site = site.site, position = site.position, role = site.role,
+            var cell = new DreamCell { id = id, site = site.site, position = site.position, baselinePosition = site.position, role = site.role,
                 radius = .012f + (float)random.NextDouble() * .0014f,
                 bias = ((float)random.NextDouble() - .5f) * .05f,
                 sensoryChannel = id % 13 == 0 ? id / 13 % 8 : -1,

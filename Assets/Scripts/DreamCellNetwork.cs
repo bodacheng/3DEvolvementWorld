@@ -5,7 +5,7 @@ using UnityEngine;
 // A sparse, physically local recurrent nervous system. Each update is O(cells +
 // links), with no tick-time allocations. Learning is called only with measured
 // gameplay outcomes; growth never randomizes previously learned synapses.
-public sealed class DreamCellNetwork
+public sealed partial class DreamCellNetwork
 {
     public const float SignalInterval = 1f / 12f;
     public DreamCellBodyGenome Genome { get; private set; }
@@ -46,7 +46,7 @@ public sealed class DreamCellNetwork
     {
         DreamCellBodyGenome replacement = DreamCellBodyEvolution.Clone(candidate);
         if (replacement == null) throw new ArgumentException("Invalid cell nervous system.", nameof(candidate));
-        if (replacement.version == 1) DreamCellBodyEvolution.UpgradeLegacy(replacement, replacement.anatomy);
+        if (replacement.version < 3) DreamCellBodyEvolution.UpgradeLegacy(replacement, replacement.anatomy);
         if (preserveLearning && Genome != null) {
             replacement.gaitPhase = Genome.gaitPhase;
             replacement.walkingAmount = Genome.walkingAmount;
@@ -71,6 +71,7 @@ public sealed class DreamCellNetwork
             replacement.learningUpdates = Math.Max(replacement.learningUpdates, Genome.learningUpdates);
             if (preserveActivity) { replacement.signalSteps = Genome.signalSteps; replacement.elapsedSignalTime = Genome.elapsedSignalTime; }
         }
+        PreserveAppendageLearning(replacement, preserveLearning);
         Genome = replacement;
         int count = Genome.cells.Count;
         Positions = new Vector3[count]; Activity = new float[count]; Radii = new float[count];
@@ -86,6 +87,7 @@ public sealed class DreamCellNetwork
             neighbors[from[edge]]++; neighbors[to[edge]]++;
         }
         CacheAnatomicalBindings();
+        CacheAppendageBindings();
         UpdateMotorsAndShape();
     }
 
@@ -195,6 +197,7 @@ public sealed class DreamCellNetwork
         }
         MotorOutput = new Vector4(totals.x / Mathf.Max(1f, counts.x), totals.y / Mathf.Max(1f, counts.y),
             totals.z / Mathf.Max(1f, counts.z), totals.w / Mathf.Max(1f, counts.w));
+        UpdateAppendageSignals();
     }
 
     private void CacheAnatomicalBindings()
@@ -277,17 +280,18 @@ public sealed class DreamCellNetwork
     private void UpdateShape()
     {
         PreparePose();
+        PrepareAppendagePose();
         float maturity = Mathf.SmoothStep(0f, 1f, Genome.maturity);
         float articulation = maturity * maturity;
         Vector3 mouth = Vector3.zero; int mouthCount = 0;
         for (int i = 0; i < CellCount; i++) {
             DreamCell cell = Genome.cells[i];
             Vector3 developed = DreamCellAnatomy.DevelopmentPosition(Genome, cell);
-            Vector3 posed = PoseCell(cell);
+            Vector3 posed = cell.appendageId == 0 ? PoseCell(cell) : PoseAppendageCell(cell);
             // Embryonic matter unfolds into its inherited anatomy; locomotion gains
             // coordinated joints as maturity rises, never a humanoid mesh overlay.
             Vector3 position = developed + (posed - cell.position) * articulation;
-            if (cell.role == DreamCellRole.Torso || cell.role == DreamCellRole.Neck) {
+            if (cell.appendageId == 0 && (cell.role == DreamCellRole.Torso || cell.role == DreamCellRole.Neck)) {
                 Vector3 radial = new Vector3(cell.position.x, 0f, cell.position.z).normalized;
                 position += radial * (Activity[i] * .0016f * maturity);
             }

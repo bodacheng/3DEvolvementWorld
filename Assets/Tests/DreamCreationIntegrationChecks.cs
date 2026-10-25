@@ -44,41 +44,47 @@ public sealed partial class EvolvingVoxelGame
                 "actual GPU skin pixels changed on reload");
         }
 
-        // Use a genuine v1 cellular record captured before anatomical development
-        // existed. Merely relabeling a new v2 body would hide migration regressions.
-        var oldCellAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/Tests/Fixtures/LegacyCellBodyV1.json");
-        RequireGeneration(oldCellAsset != null, "missing pre-anatomy cell archive fixture");
-        DreamCellBodyGenome oldCellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
-        PersistentWorldData beforeAnatomy = JsonUtility.FromJson<PersistentWorldData>(evolvedJson);
-        beforeAnatomy.version = 17;
-        foreach (DreamCreatureLineage lineage in beforeAnatomy.dreamCreatures.lineages) {
-            lineage.morphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
-            if (lineage.previousMorphology != null)
-                lineage.previousMorphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
-        }
-        File.WriteAllText(savePath, JsonUtility.ToJson(beforeAnatomy));
-        RequireGeneration(TryLoadPersistentWorld(), "version 17 anatomical development migration failed");
-        foreach (DreamCreatureRuntime runtime in dreamCreatures) {
-            DreamCellBodyGenome migrated = runtime.Agent.CaptureMorphology().cellBody;
-            RequireGeneration(migrated.version == 2 && migrated.anatomy == runtime.Lineage.morphology.kind &&
-                DreamCellBodyEvolution.IsValid(migrated), "legacy cells did not adopt the lineage's biological form");
-            RequireGeneration(migrated.learningUpdates == oldCellBody.learningUpdates && migrated.signalSteps == oldCellBody.signalSteps &&
-                migrated.elapsedSignalTime == oldCellBody.elapsedSignalTime, "anatomical migration reset cellular experience or recurrent time");
-            foreach (DreamCell prior in oldCellBody.cells) {
-                DreamCell current = migrated.cells.Find(cell => cell.id == prior.id);
-                RequireGeneration(current != null && current.bias == prior.bias && current.activity == prior.activity &&
-                    current.motorChannel == prior.motorChannel && current.sensoryChannel == prior.sensoryChannel,
-                    "anatomical migration discarded an existing neuron's acquired state or input/output role");
+        // Use genuine v1/v2 records captured before the respective schema changes.
+        // Relabeling a newly generated body would hide migration regressions.
+        foreach (string legacyFixture in new[] { "LegacyCellBodyV1", "LegacyCellBodyV2" }) {
+            var oldCellAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/Tests/Fixtures/" + legacyFixture + ".json");
+            RequireGeneration(oldCellAsset != null, "missing legacy cell archive fixture");
+            DreamCellBodyGenome oldCellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
+            PersistentWorldData beforeAnatomy = JsonUtility.FromJson<PersistentWorldData>(evolvedJson);
+            beforeAnatomy.version = oldCellBody.version == 1 ? 17 : 18;
+            foreach (DreamCreatureLineage lineage in beforeAnatomy.dreamCreatures.lineages) {
+                lineage.morphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
+                if (lineage.previousMorphology != null)
+                    lineage.previousMorphology.cellBody = JsonUtility.FromJson<DreamCellBodyGenome>(oldCellAsset.text);
             }
-            foreach (DreamCellLink prior in oldCellBody.links) {
-                DreamCellLink current = migrated.links.Find(edge =>
-                    (edge.from == prior.from && edge.to == prior.to) || (edge.from == prior.to && edge.to == prior.from));
-                RequireGeneration(current != null && current.weight == prior.weight && current.eligibility == prior.eligibility,
-                    "anatomical migration discarded a learned connection or its credit trace");
+            File.WriteAllText(savePath, JsonUtility.ToJson(beforeAnatomy));
+            RequireGeneration(TryLoadPersistentWorld(), "legacy anatomical development migration failed");
+            foreach (DreamCreatureRuntime runtime in dreamCreatures) {
+                DreamCellBodyGenome migrated = runtime.Agent.CaptureMorphology().cellBody;
+                RequireGeneration(migrated.version == 3 && migrated.anatomy ==
+                    (oldCellBody.version == 1 ? runtime.Lineage.morphology.kind : oldCellBody.anatomy) &&
+                    DreamCellBodyEvolution.IsValid(migrated), "legacy cells did not adopt the lineage's biological form");
+                RequireGeneration(migrated.learningUpdates == oldCellBody.learningUpdates && migrated.signalSteps == oldCellBody.signalSteps &&
+                    migrated.elapsedSignalTime == oldCellBody.elapsedSignalTime, "anatomical migration reset cellular experience or recurrent time");
+                foreach (DreamCell prior in oldCellBody.cells) {
+                    DreamCell current = migrated.cells.Find(cell => cell.id == prior.id);
+                    RequireGeneration(current != null && current.bias == prior.bias && current.activity == prior.activity &&
+                        current.motorChannel == prior.motorChannel && current.sensoryChannel == prior.sensoryChannel,
+                        "anatomical migration discarded an existing neuron's acquired state or input/output role");
+                    if (oldCellBody.version == 2) RequireGeneration(current.position == prior.position && current.role == prior.role,
+                        "open-ended evolution migration changed an existing anatomical body before any experience");
+                }
+                foreach (DreamCellLink prior in oldCellBody.links) {
+                    DreamCellLink current = migrated.links.Find(edge =>
+                        (edge.from == prior.from && edge.to == prior.to) || (edge.from == prior.to && edge.to == prior.from));
+                    RequireGeneration(current != null && current.weight == prior.weight && current.eligibility == prior.eligibility,
+                        "anatomical migration discarded a learned connection or its credit trace");
+                }
+                DreamCreatureLineage expected = beforeAnatomy.dreamCreatures.lineages[runtime.Lineage.id];
+                RequireGeneration(JsonUtility.ToJson(expected.motions.learning) == JsonUtility.ToJson(runtime.Agent.CaptureMotionLibrary().learning),
+                    "anatomical migration discarded learned behavioral policy");
             }
-            DreamCreatureLineage expected = beforeAnatomy.dreamCreatures.lineages[runtime.Lineage.id];
-            RequireGeneration(JsonUtility.ToJson(expected.motions.learning) == JsonUtility.ToJson(runtime.Agent.CaptureMotionLibrary().learning),
-                "anatomical migration discarded learned behavioral policy");
+
         }
 
         // A v16 world already learned policies but has no cell-based body. Adding
@@ -122,7 +128,7 @@ public sealed partial class EvolvingVoxelGame
         File.WriteAllText(savePath, evolvedJson);
         RequireGeneration(TryLoadPersistentWorld(), "could not restore the evolved synthetic world after migration test");
         playerMover.SetInputEnabled(false);
-        Debug.Log("DREAM_CREATION_INTEGRATION_PASS: six single-renderer sphere organisms; cellular anatomy/learning survive world reload; real version 17 cell archive migrates without forgetting neural state; version 16 migration preserves learned policies; version 13 retains album inspiration; no source photos accessed; " +
+        Debug.Log("DREAM_CREATION_INTEGRATION_PASS: six single-renderer sphere organisms; cellular anatomy/learning survive world reload; real version 17/18 cell archives migrate without forgetting neural state; version 16 migration preserves learned policies; version 13 retains album inspiration; no source photos accessed; " +
             (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null ? "GPU readback skipped (no graphics device)." : "actual GPU texture replay verified."));
     }
 

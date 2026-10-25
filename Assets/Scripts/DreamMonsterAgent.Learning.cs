@@ -3,7 +3,7 @@ using UnityEngine;
 public sealed partial class DreamMonsterAgent
 {
     private bool learningEnabled = true, learningIntervalActive;
-    private float learningIntervalTime, learningReward, sightRewardCooldown, pendingSightReward;
+    private float learningIntervalTime, learningReward, sightRewardCooldown, pendingSightReward, lastAppendageRewardRate;
     private DreamLearningObservation intervalObservation;
     private DreamMonsterBehavior intervalBehavior;
     private int intervalMotionSignature;
@@ -92,6 +92,7 @@ public sealed partial class DreamMonsterAgent
         Vector3 waypoint, bool hasWaypoint, bool visible)
     {
         LatestLearningObservation = MakeLearningObservation(hasWaypoint, visible);
+        lastAppendageRewardRate = 0f;
         if (!learningEnabled || !learningIntervalActive) { pendingSightReward = 0f; return; }
         Vector3 after = transform.position;
         float moved = Vector3.ProjectOnPlane(after - before, Vector3.up).magnitude;
@@ -121,6 +122,7 @@ public sealed partial class DreamMonsterAgent
         // toggling occlusion around a stationary observer cannot farm this bonus.
         if (pendingSightReward > 0f && moved > .00001f) reward += pendingSightReward;
         pendingSightReward = 0f;
+        lastAppendageRewardRate = reward / Mathf.Max(.0001f, dt);
         learningReward += reward;
         learningIntervalTime += dt;
     }

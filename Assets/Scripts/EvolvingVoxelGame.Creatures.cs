@@ -297,7 +297,14 @@ public sealed partial class EvolvingVoxelGame
         if (!TrySpawnMonsterFromProfile(GetLeastRepresentedCreatureProfile(), out _) || monsters.Count <= countBefore) return;
         // Morphology and useful local synapses belong to the continuing lineage.
         // A new terrain/flight phenotype must not reset its acquired nervous system.
-        monsters[monsters.Count - 1].RestoreCellBody(retiring.CaptureCellBody(), retiring.CapturePreviousCellBody());
+        VoxelMonsterAgent replacement = monsters[monsters.Count - 1];
+        if (!ContinueOutdoorCellLineage(retiring, replacement)) {
+            monsters.Remove(replacement);
+            outdoorCellIdentities.Remove(replacement);
+            replacement.gameObject.SetActive(false);
+            Destroy(replacement.gameObject);
+            return;
+        }
         monsters.Remove(retiring);
         retiring.gameObject.SetActive(false);
         Destroy(retiring.gameObject);
@@ -333,6 +340,7 @@ public sealed partial class EvolvingVoxelGame
 
         monsters.Clear();
         pendingOutdoorCellBodies.Clear();
+        outdoorCellIdentities.Clear();
         creatureLineageTimer = 0f;
     }
 

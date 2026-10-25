@@ -217,8 +217,8 @@ MonoBehaviour:
     y: 0
     width: 315.5
     height: 444
-  m_MinSize: {x: 200, y: 200}
-  m_MaxSize: {x: 4000, y: 4000}
+  m_MinSize: {x: 201, y: 226}
+  m_MaxSize: {x: 4001, y: 4026}
   m_ActualView: {fileID: 15}
   m_Panes:
   - {fileID: 15}
@@ -243,8 +243,8 @@ MonoBehaviour:
     y: 0
     width: 294
     height: 444
-  m_MinSize: {x: 200, y: 200}
-  m_MaxSize: {x: 4000, y: 4000}
+  m_MinSize: {x: 202, y: 226}
+  m_MaxSize: {x: 4002, y: 4026}
   m_ActualView: {fileID: 14}
   m_Panes:
   - {fileID: 16}
@@ -337,7 +337,7 @@ MonoBehaviour:
   m_Pos:
     serializedVersion: 2
     x: 0
-    y: 67
+    y: 0
     width: 1710
     height: 36
   m_SerializedDataModeController:
@@ -618,8 +618,8 @@ MonoBehaviour:
     m_TextWithWhitespace: "Scene\u200B"
   m_Pos:
     serializedVersion: 2
-    x: 315.5
-    y: 103
+    x: 316.5
+    y: 24
     width: 292
     height: 418
   m_SerializedDataModeController:
@@ -1293,7 +1293,7 @@ MonoBehaviour:
   m_Pos:
     serializedVersion: 2
     x: 0
-    y: 103
+    y: 24
     width: 314.5
     height: 418
   m_SerializedDataModeController:
@@ -1678,7 +1678,7 @@ MonoBehaviour:
       m_rawData: 0
     m_ExpandedIDs:
     - m_rawData: 0
-    - m_rawData: 568105584918842148
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -1712,7 +1712,7 @@ MonoBehaviour:
       m_rawData: 0
     m_ExpandedIDs:
     - m_rawData: 0
-    - m_rawData: 568105584918842148
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -1816,7 +1816,7 @@ MonoBehaviour:
     m_PresetDirty: 0
     m_DynamicPanelBehavior: 0
     m_DynamicPanelBehaviorModified: 0
-  m_Recording: 0
+  m_Recording: 1
   m_ActiveNativePlatformSupportModuleName: 
   m_AllModules:
   - rid: 5976702265721618432
@@ -2970,7 +2970,7 @@ MonoBehaviour:
       m_rawData: 0
     m_ExpandedIDs:
     - m_rawData: 0
-    - m_rawData: 568105584918842148
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -3004,7 +3004,7 @@ MonoBehaviour:
       m_rawData: 0
     m_ExpandedIDs:
     - m_rawData: 0
-    - m_rawData: 568105584918842148
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -3090,7 +3090,7 @@ MonoBehaviour:
   m_Pos:
     serializedVersion: 2
     x: 0
-    y: 547
+    y: 468
     width: 608.5
     height: 432
   m_SerializedDataModeController:
@@ -3142,10 +3142,8 @@ MonoBehaviour:
     m_LastClickedID:
       m_rawData: 568105584918842296
     m_ExpandedIDs:
-    - m_rawData: 568105589213754712
     - m_rawData: 0
-    - m_rawData: 568105584918842148
-    - m_rawData: 568105587066273791
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -3179,7 +3177,7 @@ MonoBehaviour:
       m_rawData: 0
     m_ExpandedIDs:
     - m_rawData: 0
-    - m_rawData: 568105584918842148
+    - m_rawData: 568105584918843778
     m_RenameOverlay:
       m_UserAcceptedRename: 0
       m_Name: 
@@ -3263,8 +3261,8 @@ MonoBehaviour:
     m_TextWithWhitespace: "Game\u200B"
   m_Pos:
     serializedVersion: 2
-    x: 609.5
-    y: 103
+    x: 610.5
+    y: 24
     width: 1099.5
     height: 876
   m_SerializedDataModeController:
@@ -3303,10 +3301,10 @@ MonoBehaviour:
     m_VRangeLocked: 0
     hZoomLockedByDefault: 0
     vZoomLockedByDefault: 0
-    m_HBaseRangeMin: -270
-    m_HBaseRangeMax: 270
-    m_VBaseRangeMin: -480
-    m_VBaseRangeMax: 480
+    m_HBaseRangeMin: -540
+    m_HBaseRangeMax: 540
+    m_VBaseRangeMin: -960
+    m_VBaseRangeMax: 960
     m_HAllowExceedBaseRangeMin: 1
     m_HAllowExceedBaseRangeMax: 1
     m_VAllowExceedBaseRangeMin: 1
@@ -3326,7 +3324,7 @@ MonoBehaviour:
       y: 21
       width: 1099.5
       height: 855
-    m_Scale: {x: 0.89062494, y: 0.890625}
+    m_Scale: {x: 0.4453125, y: 0.4453125}
     m_Translation: {x: 549.75, y: 427.5}
     m_MarginLeft: 0
     m_MarginRight: 0
@@ -3334,13 +3332,13 @@ MonoBehaviour:
     m_MarginBottom: 0
     m_LastShownAreaInsideMargins:
       serializedVersion: 2
-      x: -617.2632
-      y: -480
-      width: 1234.5264
-      height: 960
+      x: -1234.5264
+      y: -960
+      width: 2469.0527
+      height: 1920
     m_MinimalGUI: 1
-  m_defaultScale: 0.890625
-  m_LastWindowPixelSize: {x: 2199, y: 1752}
+  m_defaultScale: 0.4453125
+  m_LastWindowPixelSize: {x: 1099.5, y: 876}
   m_ClearInEditMode: 1
   m_NoCameraWarning: 1
   m_LowResolutionForAspectRatios: 00000000000000000000

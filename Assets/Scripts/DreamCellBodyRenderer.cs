@@ -56,6 +56,11 @@ public sealed class DreamCellBodyRenderer : MonoBehaviour
     public void SetNetwork(DreamCellNetwork replacement, bool immediate = false)
     {
         if (replacement == null || ReferenceEquals(network, replacement)) return;
+        if (network != null && DreamCellBodyEvolution.Signature(network.Genome) == DreamCellBodyEvolution.Signature(replacement.Genome)) {
+            // Control trials and accepted-state bookkeeping do not restart a visual
+            // growth transition or recreate the combined mesh buffers.
+            network = replacement; RefreshMesh(0f); return;
+        }
         var old = new Dictionary<int, int>();
         if (cellIds != null) for (int i = 0; i < cellIds.Length; i++) old[cellIds[i]] = i;
         Vector3[] priorPositions = displayedPositions;
@@ -120,6 +125,7 @@ public sealed class DreamCellBodyRenderer : MonoBehaviour
             bool eye = cell.role == DreamCellRole.LeftEye || cell.role == DreamCellRole.RightEye;
             float region = cell.role == DreamCellRole.Head || cell.role == DreamCellRole.Muzzle ? .32f :
                 DreamCellAnatomy.IsFoot(cell.role) || cell.role == DreamCellRole.LeftHand || cell.role == DreamCellRole.RightHand ? .12f : .20f;
+            if (cell.appendageId > 0) region = .48f;
             Color tint = Color.Lerp(bodyColor, accentColor, region + variation * .10f);
             float brightest = Mathf.Max(tint.r, Mathf.Max(tint.g, tint.b));
             if (brightest > .001f && brightest < .45f) tint *= .45f / brightest;

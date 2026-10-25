@@ -6,6 +6,7 @@ public sealed partial class EvolvingVoxelGame
 {
     private void ResetWorldRuntimeState()
     {
+        ResetExplorationMap();
         ResetBackroomsRuntimeState();
         foreach (VoxelChunkRenderer chunkRenderer in chunkRenderers.Values)
         {
@@ -106,6 +107,7 @@ public sealed partial class EvolvingVoxelGame
                 RestoreBackroomsState(data.backrooms);
                 RestoreDreamCreatureState(data.dreamCreatures);
                 RestoreDreamSceneCreation(data.dreamSceneCreation);
+                RestoreExplorationMap(data.explorationMap);
                 isLoadingOrGenerating = false;
                 saveDirty = false;
                 return true;
@@ -245,6 +247,7 @@ public sealed partial class EvolvingVoxelGame
                 EnsureMonsterPopulation(true);
                 RestoreOutdoorCellCreatures(data.outdoorCellCreatures);
             }
+            RestoreExplorationMap(data.explorationMap);
             return true;
         }
         catch (Exception exception)
@@ -316,6 +319,7 @@ public sealed partial class EvolvingVoxelGame
             dreamCreatures = IsBackroomsWorld ? CaptureDreamCreatureState() : null,
             outdoorCellCreatures = IsBackroomsWorld ? null : CaptureOutdoorCellCreatures(),
             dreamSceneCreation = IsBackroomsWorld ? CaptureDreamSceneCreation() : null,
+            explorationMap = CaptureExplorationMap(),
             legacyTerrainRadius = legacyTerrainRadius
         };
 

@@ -4,7 +4,8 @@ using UnityEngine;
 
 public sealed partial class EvolvingVoxelGame
 {
-    // A bounded lineage archive persists neural circuits, recurrent memory and procedural movement programs.
+    // Six actors are simulated at once; dormant individuals are paged to the
+    // world's creature archive rather than discarded as the player explores.
     [Serializable]
     private sealed class DreamCreaturePersistentData
     {
@@ -16,6 +17,7 @@ public sealed partial class EvolvingVoxelGame
         public int rollbacks;
         public int spawnSequence;
         public int nextEvolutionLineage;
+        public string archiveId;
         public List<DreamCreatureLineage> lineages = new List<DreamCreatureLineage>();
     }
 
@@ -23,6 +25,11 @@ public sealed partial class EvolvingVoxelGame
     private sealed class DreamCreatureLineage
     {
         public int id;
+        public string individualId;
+        public string parentIndividualId;
+        public int branchSeed;
+        public int encounters;
+        public int inheritedGeneration;
         public DreamCreatureMorphology morphology;
         public DreamMotionLibrary motions;
         public bool hasPrevious;
@@ -82,6 +89,8 @@ public sealed partial class EvolvingVoxelGame
         {
             if (dreamCreatureState == null) return "梦魇尚未苏醒";
             int actions = 0, revision = 0, skins = 0, cells = 0, cellLinks = 0, neurons = 0, synapses = 0, behaviors = 7;
+            int appendages = 0, trainedAppendages = 0;
+            long appendageUses = 0;
             long cellLearning = 0;
             long accepted = 0, trials = 0, experiences = 0, rewarded = 0;
             foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
@@ -110,12 +119,18 @@ public sealed partial class EvolvingVoxelGame
                 cells += live != null ? live.CellCount : lineage.morphology?.cellBody?.cells.Count ?? 0;
                 cellLinks += live != null ? live.CellLinkCount : lineage.morphology?.cellBody?.links.Count ?? 0;
                 cellLearning += live != null ? live.CellLearningUpdates : 0;
+                if (live != null) {
+                    appendages += live.AppendageCount;
+                    trainedAppendages += live.TrainedAppendageCount;
+                    appendageUses += live.AppendageUseCount;
+                }
             }
             return $"梦魇 {dreamCreatures.Count}/{DreamCreaturePopulationLimit}  外形代数 {revision}  动作 {actions}  通过 {accepted}/{trials}" +
                 (dreamCreatureState.paused ? " · 暂停" : " · 持续创造") +
                 $"\n神经元 {neurons} · 突触 {synapses} · 行为种类 {behaviors}/12" +
                 $"\n学习经历 {experiences} · 获得正向反馈 {rewarded}" +
                 $"\n小球细胞 {cells} · 传导连接 {cellLinks} · 细胞学习更新 {cellLearning}" +
+                $"\n新增肢体 {appendages} · 已掌握 {trainedAppendages} · 实际使用 {appendageUses}" +
                 $"\n皮肤代数 {skins} · {dreamCreatureLastCreation}";
         }
     }
@@ -125,6 +140,7 @@ public sealed partial class EvolvingVoxelGame
         ResetDreamCreatures();
         if (!IsBackroomsWorld || !backroomsInitialized) return;
         dreamCreatureState = new DreamCreaturePersistentData();
+        EnsureDreamCreatureArchiveIdentity();
         dreamCreatureLastCreation = "已生成细胞幼体，成长后形成完整生物形态";
         for (int i = 0; i < DreamCreaturePopulationLimit; i++)
         {
@@ -143,6 +159,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void ResetDreamCreatures()
     {
+        ResetDreamCreatureArchiveCache();
         if (dreamCreatureRoot != null)
         {
             dreamCreatureRoot.gameObject.SetActive(false);
@@ -241,13 +258,31 @@ public sealed partial class EvolvingVoxelGame
         if (dreamCreatureState == null || playerRoot == null) return;
         RemoveUnloadedDreamCreatures();
         EnsureDreamCreatureRoot();
-        foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
+        for (int slot = 0; slot < dreamCreatureState.lineages.Count; slot++)
         {
             if (dreamCreatures.Count >= DreamCreaturePopulationLimit) break;
+            DreamCreatureLineage lineage = dreamCreatureState.lineages[slot];
+            EnsureDreamCreatureIdentity(lineage);
             bool active = false;
-            foreach (DreamCreatureRuntime current in dreamCreatures) if (current.Lineage.id == lineage.id) active = true;
-            if (active || !TryFindDreamCreatureSpawn(lineage, out Vector3 spawn)) continue;
-            var body = new GameObject("Dream creature " + lineage.id);
+            foreach (DreamCreatureRuntime current in dreamCreatures)
+                if (current.Lineage.id == lineage.id || current.Lineage.individualId == lineage.individualId) active = true;
+            if (active) continue;
+            Vector3 spawn;
+            bool movedToNewRegion = lineage.hasPosition && !IsDreamCreatureRoomLoaded(new BackroomsTopology.Key(lineage.roomX, lineage.roomZ));
+            if (movedToNewRegion) {
+                // A dormant original stays at its last room. New regions inherit
+                // an evolved relative instead of teleporting/restarting that original.
+                if (!dreamCreatureArchived.Contains(lineage.individualId) && !ArchiveDreamCreature(lineage)) continue;
+                if (TryFindArchivedDreamCreature(lineage.id, out DreamCreatureLineage resident, out spawn)) {
+                    lineage = resident;
+                } else {
+                    DreamCreatureLineage branch = ForkDreamCreatureLineage(lineage);
+                    if (!TryFindDreamCreatureSpawn(branch, out spawn)) continue;
+                    lineage = branch;
+                }
+                dreamCreatureState.lineages[slot] = lineage;
+            } else if (!TryFindDreamCreatureSpawn(lineage, out spawn)) continue;
+            var body = new GameObject("Dream creature " + lineage.individualId.Substring(0, 8));
             body.transform.SetParent(dreamCreatureRoot, false);
             DreamMonsterAgent agent = body.AddComponent<DreamMonsterAgent>();
             agent.Initialize(lineage.morphology, lineage.motions, spawn, lineage.morphology.seed);
@@ -259,6 +294,12 @@ public sealed partial class EvolvingVoxelGame
             BackroomsTopology.Key room = DreamCreatureRoomAt(spawn);
             lineage.roomX = room.X;
             lineage.roomZ = room.Z;
+            lineage.encounters = DreamCreatureIncrement(lineage.encounters);
+            dreamCreatureArchived.Remove(lineage.individualId);
+            if (lineage.encounters > 1)
+                dreamCreatureLastCreation = $"重逢个体 {lineage.individualId.Substring(0, 6)} · 保留第 {lineage.morphology.cellBody.generation} 代与学习记录";
+            else if (!string.IsNullOrEmpty(lineage.parentIndividualId))
+                dreamCreatureLastCreation = $"继承分支 {lineage.individualId.Substring(0, 6)} · 继承第 {lineage.inheritedGeneration} 代，继续探索新结构";
             dreamCreatureState.spawnSequence = DreamCreatureIncrement(dreamCreatureState.spawnSequence);
         }
     }
@@ -273,6 +314,9 @@ public sealed partial class EvolvingVoxelGame
             {
                 runtime.Lineage.motions = runtime.Agent.CaptureMotionLibrary();
                 runtime.Lineage.morphology = runtime.Agent.CaptureMorphology();
+                BackroomsTopology.Key room = DreamCreatureRoomAt(runtime.Agent.Position);
+                runtime.Lineage.roomX = room.X; runtime.Lineage.roomZ = room.Z; runtime.Lineage.hasPosition = true;
+                ArchiveDreamCreature(runtime.Lineage);
                 runtime.Agent.gameObject.SetActive(false);
                 Destroy(runtime.Agent.gameObject);
             }
@@ -493,7 +537,7 @@ public sealed partial class EvolvingVoxelGame
             DreamCreatureMorphology morphology = CloneDreamCreatureMorphology(lineage.morphology);
             if (safeAppearance) {
                 dreamCreatureState.morphologyTrials = DreamCreatureIncrement(dreamCreatureState.morphologyTrials);
-                morphology = MutateDreamCreatureMorphology(lineage.morphology, dreamCreatureState.morphologyTrials);
+                morphology = MutateDreamCreatureMorphology(lineage.morphology, unchecked(dreamCreatureState.morphologyTrials ^ lineage.branchSeed));
             }
             // Agent validates all movement programs and its full body envelope before applying.
             if (runtime.Agent.ApplyEvolution(morphology, candidate))
@@ -594,6 +638,7 @@ public sealed partial class EvolvingVoxelGame
         if (data == null || data.version != 1 || data.lineages == null || data.lineages.Count == 0)
         { InitializeDreamCreatures(); return; }
         dreamCreatureState = CloneDreamCreatureState(data);
+        EnsureDreamCreatureArchiveIdentity();
         dreamCreatureLastCreation = "已恢复生物形态、发育阶段与已学连接";
         foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages)
         {
@@ -614,7 +659,8 @@ public sealed partial class EvolvingVoxelGame
             morphologyAccepted = Mathf.Clamp(source.morphologyAccepted, 0, Mathf.Max(0, source.morphologyTrials)),
             rollbacks = Mathf.Max(0, source.rollbacks),
             spawnSequence = Mathf.Max(0, source.spawnSequence),
-            nextEvolutionLineage = Mathf.Clamp(source.nextEvolutionLineage, 0, DreamCreaturePopulationLimit - 1)
+            nextEvolutionLineage = Mathf.Clamp(source.nextEvolutionLineage, 0, DreamCreaturePopulationLimit - 1),
+            archiveId = IsCreatureArchiveId(source.archiveId) ? source.archiveId : Guid.NewGuid().ToString("N")
         };
         var seen = new HashSet<int>();
         if (source.lineages != null)
@@ -626,6 +672,11 @@ public sealed partial class EvolvingVoxelGame
                 copy.lineages.Add(new DreamCreatureLineage
                 {
                     id = lineage.id,
+                    individualId = lineage.individualId,
+                    parentIndividualId = lineage.parentIndividualId,
+                    branchSeed = lineage.branchSeed,
+                    encounters = Mathf.Max(0, lineage.encounters),
+                    inheritedGeneration = Mathf.Max(0, lineage.inheritedGeneration),
                     morphology = CloneDreamCreatureMorphology(lineage.morphology ?? CreateDreamCreatureMorphology(lineage.id)),
                     motions = DreamMotionEvolution.Clone(lineage.motions),
                     spatial = CloneDreamSpatialMemory(lineage.spatial),
@@ -706,9 +757,15 @@ public sealed partial class EvolvingVoxelGame
     private static string DreamCreatureAnatomyLabel(DreamCellBodyGenome body)
     {
         if (body == null) return "细胞幼体";
+        if (body.maturity >= .99f) {
+            int trained = 0;
+            if (body.adaptation?.appendages != null) foreach (DreamCellAppendage limb in body.adaptation.appendages)
+                if (limb.state == DreamAppendageState.Retained) trained++;
+            return $"持续演化第 {body.generation} 代 · 新肢体 {body.adaptation?.appendages?.Count ?? 0}（掌握 {trained}）";
+        }
         string form = body.anatomy == DreamCreatureBodyKind.Human ? "人形" :
             body.anatomy == DreamCreatureBodyKind.Quadruped ? "四足" : "有翼";
-        string stage = body.maturity < .34f ? "幼体" : body.maturity < .99f ? "肢体分化" : "成熟";
+        string stage = body.maturity < .34f ? "幼体" : "肢体分化";
         return $"{form} · {stage} {Mathf.RoundToInt(body.maturity * 100f)}%";
     }
 

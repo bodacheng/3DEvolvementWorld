@@ -27,7 +27,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
     private bool canFly, isInitialized;
     private CreatureGenome genome;
     private System.Random behaviorRandom;
-    private int targetSequence, cellSeed;
+    private int targetSequence, cellSeed, cellEvolutionBranchSeed, appendageGoalSequence;
     private DreamCellNetwork cellNetwork;
     private DreamCellBodyRenderer cellRenderer;
     private DreamCellBodyGenome previousCellBody;
@@ -46,6 +46,11 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
     public ScenicMonsterArchetype Archetype => archetype;
     public int PhenotypeSignature => genome != null ? genome.Signature((int)archetype) : (int)archetype;
     public int CellCount => cellNetwork?.CellCount ?? 0;
+    public int AppendageCount => cellNetwork?.AppendageCount ?? 0;
+    public int TrainedAppendageCount => cellNetwork?.TrainedAppendageCount ?? 0;
+    public int AppendageUseCount => cellNetwork?.AppendageUseCount ?? 0;
+    public int AppendageProbeCount => cellNetwork?.AppendageProbeCount ?? 0;
+    public void SetCellEvolutionBranchSeed(int seed) => cellEvolutionBranchSeed = seed;
     public int CellGeneration => cellNetwork?.Genome.generation ?? 0;
     public int CellLearningUpdates => cellNetwork?.Genome.learningUpdates ?? 0;
     public Vector4 CellMotorOutput => cellNetwork?.MotorOutput ?? Vector4.zero;
@@ -141,6 +146,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         dt = Mathf.Min(dt, .1f);
         bool learn = world.OutdoorCreatureLearningActive;
         SenseAndSignal(dt, learn);
+        cellNetwork.ProbeAppendages(visualRoot, dt);
         retargetTimer -= dt;
         MoveAgent(dt, learn);
         evolutionPulse = Mathf.Max(0f, evolutionPulse - dt * .65f);
@@ -150,7 +156,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
                 cellEvolutionTimer = 5f;
                 DreamCellBodyGenome checkpoint = CaptureCellBody();
                 DreamCellBodyGenome candidate = DreamCellBodyEvolution.Clone(checkpoint);
-                if (DreamCellBodyEvolution.TryEvolve(candidate, unchecked(cellSeed + candidate.generation * 7919))) {
+                if (DreamCellBodyEvolution.TryEvolve(candidate, unchecked((cellSeed + candidate.generation * 7919) ^ cellEvolutionBranchSeed))) {
                     RestoreCellBody(candidate, checkpoint);
                     evolutionPulse = 1f;
                     world.NotifyOutdoorCellLearning();
@@ -196,13 +202,14 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         // visible approaching player elicits a bounded personal-space response.
         if (currentSenses.visible && currentSenses.distance < 4f)
             direction -= observedPlayerDirection * (.22f + Mathf.Max(0f, currentSenses.playerApproach) * .45f) * (1f + motor.w);
-        direction = Quaternion.Euler(0f, motor.z * 38f, 0f) * direction.normalized;
+        direction = Quaternion.Euler(0f, motor.z * 38f + cellNetwork.AppendageSteering * 40f, 0f) * direction.normalized;
         float speed = GetWalkSpeed() * Mathf.Clamp(1f + motor.y * .55f, .45f, 1.55f);
         if (!canFly) {
             // The old large-creature speed made a small cellular stride cycle at
             // 8–15 Hz. Bound measured travel to an anatomically readable cadence.
             float readableSpeed = cellNetwork.MaximumReadableSpeed * Mathf.Max(.001f, visualRoot.localScale.z);
             speed = Mathf.Min(speed, readableSpeed * Mathf.Lerp(.72f, 1f, (motor.y + 1f) * .5f));
+            speed = Mathf.Min(readableSpeed, speed * cellNetwork.AppendageSpeedMultiplier);
         }
         Vector3 velocity = direction * speed;
         if (canFly) {
@@ -215,6 +222,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
             velocity.y = verticalVelocity;
         }
         Vector3 before = transform.position;
+        float previousYaw = transform.eulerAngles.y;
         CollisionFlags collisions = controller.Move(velocity * dt);
         if (!canFly && (collisions & CollisionFlags.Below) != 0 && verticalVelocity < 0f) verticalVelocity = -2f * WorldScale;
         Vector3 displacement = transform.position - before;
@@ -226,8 +234,16 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
         cellNetwork.SetLocomotion(planar.magnitude / normalizedScale, priorSpeed / normalizedScale, dt, controller.isGrounded, canFly);
         Vector3 facing = Vector3.ProjectOnPlane(direction, Vector3.up);
         if (facing.sqrMagnitude > .001f)
-            transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(facing), dt * (6f + motor.x * 2f));
+            transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(facing), dt * Mathf.Min(8f, (6f + motor.x * 2f) * cellNetwork.AppendageTurnMultiplier));
         stuckTimer = distance > WorldScale && priorSpeed < .12f * WorldScale ? stuckTimer + dt : Mathf.Max(0f, stuckTimer - dt * 2f);
+        float appendageReward = Vector3.Dot(planar, Vector3.ProjectOnPlane(toTarget.normalized, Vector3.up)) /
+            Mathf.Max(.0001f, normalizedScale * dt) * .75f - ((collisions & CollisionFlags.Sides) != 0 ? .6f : 0f) - .025f;
+        if (currentSenses.visible && currentSenses.distance < 4f && currentSenses.playerApproach > .2f)
+            appendageReward -= Vector3.Dot(planar, observedPlayerDirection) / Mathf.Max(.0001f, normalizedScale * dt) * .3f;
+        cellNetwork.RecordAppendageFeedback(dt, appendageReward, planar.magnitude / normalizedScale,
+            Mathf.DeltaAngle(previousYaw, transform.eulerAngles.y) * Mathf.Deg2Rad / dt,
+            (collisions & CollisionFlags.Sides) != 0 || currentSenses.stuck > .5f,
+            unchecked((int)archetype * 397 ^ appendageGoalSequence), learn);
         if (!learn) { cellRewardTimer = cellRewardTotal = cellRewardElapsed = 0f; return; }
         float progress = Vector3.Dot(planar, Vector3.ProjectOnPlane(toTarget.normalized, Vector3.up)) / Mathf.Max(.001f, speed * dt);
         float penalty = (collisions & (CollisionFlags.Sides | CollisionFlags.Above)) != 0 ? .9f : 0f;
@@ -322,6 +338,7 @@ public sealed class VoxelMonsterAgent : MonoBehaviour
 
     private void PickNewTarget(bool immediate)
     {
+        appendageGoalSequence = appendageGoalSequence == int.MaxValue ? 0 : appendageGoalSequence + 1;
         float wanderRadius = GetWanderRadius();
         for (int attempt = 0; attempt < 18; attempt++)
         {

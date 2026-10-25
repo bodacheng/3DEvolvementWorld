@@ -145,6 +145,12 @@ public static class DreamBodyCreationChecks
             var motion = DreamMotionEvolution.CreateDefault(118);
             for (int i = 0; i < 160; i++) DreamMotionEvolution.TryEvolve(motion, 17 + i * 109);
             agent.Initialize(phenotype, motion, origin + Vector3.up * .025f, 13);
+            // This fixture checks nine anatomical/material rebuilds and their
+            // visible transitions. Its stationary render-wait frames provide no
+            // usable appendage trials, so keep outcome learning isolated here.
+            // DreamAppendageRuntimeChecks exercises actual contact/movement and
+            // measured retention; it must not be bypassed by fabricated feedback.
+            agent.LearningEnabled = false;
             Physics.SyncTransforms();
             Require(agent.SurfaceTexture != null && agent.SurfaceTexture.width == 128 && agent.SurfaceTexture.height == 128, "runtime generated texture is missing or unbounded");
             Require(agent.SurfaceSignature == DreamSurfaceEvolution.Signature(phenotype.surface), "runtime texture used another recipe");
@@ -205,6 +211,7 @@ public static class DreamBodyCreationChecks
             invalid = agent.CaptureMorphology(); invalid.surface.instructions[0].weight = float.NaN;
             Require(!agent.ApplyEvolution(invalid, motion), "unsafe surface proposal accepted");
             int meshUpdatesBefore = agent.CellRenderer.MeshUpdateCount;
+            agent.LearningEnabled = true;
             for (int frame = 0; frame < 750; frame++) {
                 Vector3 waypoint = origin + new Vector3(Mathf.Sin(frame * .006f), 0f, Mathf.Cos(frame * .006f));
                 agent.Tick(.02f, waypoint, true, origin + Vector3.right * 8f, false);

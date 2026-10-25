@@ -94,6 +94,7 @@ public sealed partial class EvolvingVoxelGame
         uiHudExpanded = !(uiView.UsesTouchControls && uiView.collapseInformationOnMobile);
         BindWorldUIActions();
         BindWorldMenuActions();
+        BindExplorationMapUI();
         LayoutWorldUI();
     }
 
@@ -124,6 +125,7 @@ public sealed partial class EvolvingVoxelGame
 
     private void ReleaseWorldUI()
     {
+        SetExplorationMapOpen(false);
         foreach (Action unbind in uiUnbindActions) unbind();
         uiUnbindActions.Clear();
         if (uiBoundPlayer != null) uiBoundPlayer.SetMobileControls(null);
@@ -212,7 +214,8 @@ public sealed partial class EvolvingVoxelGame
             uiBoundPlayer = playerMover;
             if (uiBoundPlayer != null) uiBoundPlayer.SetMobileControls(uiView.mobileControls);
         }
-        uiView.mobileControls.Configure(inWorld && uiView.UsesTouchControls, !IsFirstPersonWorld);
+        RefreshExplorationMapUI(inWorld);
+        uiView.mobileControls.Configure(inWorld && !mapOpen && uiView.UsesTouchControls, !IsFirstPersonWorld);
         if (inWorld) {
             bool paused = IsBackroomsWorld ? DreamCreatureEvolutionPaused && DreamSceneCreationPaused : AdaptiveEvolutionPaused;
             uiPauseLabel.text = paused ? "恢复规则进化" : "暂停规则进化";
@@ -232,8 +235,8 @@ public sealed partial class EvolvingVoxelGame
     {
         uiHudTitle.text = IsAlbumDreamWorld ? "相册梦境 · 熟悉的陌生之地" : IsBackroomsWorld ? "后室 · 无尽房间" : "持续演化世界";
         string controls = Application.isMobilePlatform ? "左侧摇杆移动 · 右侧拖动环视 · 按住冲刺/升空键" : IsBackroomsWorld
-            ? "WASD 移动 · 鼠标环视 · Shift 冲刺 · R 安全复位 · Esc 释放鼠标"
-            : "WASD 移动 · Shift 冲刺 · Space 升空 · R 复位 · N 重建 · Esc 释放鼠标";
+            ? "WASD 移动 · 鼠标环视 · Shift 冲刺 · M 地图 · R 安全复位 · Esc 释放鼠标"
+            : "WASD 移动 · Shift 冲刺 · Space 升空 · M 地图 · R 复位 · N 重建 · Esc 释放鼠标";
         string summary = $"{controls}\n关键词 {CurrentWorldKeyword}\n主题摘要 {CurrentWorldSummary}\n";
         if (IsBackroomsWorld) {
             summary += $"{BackroomsStatus}\n第一人称探索 · 室内生物 {DreamCreatureCount} · 邻近房间随行加载\n" +

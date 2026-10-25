@@ -74,7 +74,7 @@ public sealed class VoxelPlayerController : MonoBehaviour
         isInitialized = true;
     }
 
-    public void SetInputEnabled(bool shouldEnable)
+    public void SetInputEnabled(bool shouldEnable, bool preserveView = false)
     {
         inputEnabled = shouldEnable;
         mobileMoveInput = Vector2.zero;
@@ -83,8 +83,11 @@ public sealed class VoxelPlayerController : MonoBehaviour
         LockCursor(shouldEnable && !UsesTouchControls && !mouseGestureOwnedByUI && !IsTextInputFocused());
         if (shouldEnable)
         {
-            cameraYaw = transform.eulerAngles.y;
-            cameraPitch = world.IsFirstPersonWorld ? 0f : 18f;
+            if (!preserveView)
+            {
+                cameraYaw = transform.eulerAngles.y;
+                cameraPitch = world.IsFirstPersonWorld ? 0f : 18f;
+            }
             verticalVelocity = 0f;
             UpdateCamera(true);
         }

@@ -26,6 +26,10 @@ public sealed class DreamRoomUIView : MonoBehaviour
     public Button uiToggleWorldInfo, uiResetPlayer, uiRebuildWorld;
     public Text uiAndroidDiagnosticsNotice;
     public DreamMobileControls mobileControls;
+    public RectTransform uiMapRoot;
+    public DreamExplorationMapGraphic uiMapGraphic;
+    public Text uiMapStatus, uiMapLegend;
+    public Button uiOpenMap, uiCloseMap, uiMapZoomIn, uiMapZoomOut, uiMapCenter, uiMapMarker, uiMapClearMarker, uiMapHome;
     [Tooltip("Use the device CJK font when a label still uses Unity's default font. Assigned custom fonts are preserved.")]
     public bool useDeviceFontForDefaultLabels = true;
     [Tooltip("Start with the world information panel collapsed on touch devices so movement controls remain visible.")]

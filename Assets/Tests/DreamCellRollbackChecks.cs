@@ -24,6 +24,13 @@ public sealed partial class EvolvingVoxelGame
                 DreamCreatureFlatDistance(target.Agent.Position, center) > .6f,
                 "nearby rollback fixture did not exercise both former distance restrictions");
             foreach (DreamCreatureLineage lineage in dreamCreatureState.lineages) lineage.hasPrevious = false;
+            // This fixture isolates the nearby/off-center rollback restriction.
+            // A mature world individual may correctly await a limb's measured
+            // outcome, so use a juvenile body for the explicit growth checkpoint.
+            DreamCreatureMorphology juvenile = target.Agent.CaptureMorphology();
+            juvenile.cellBody = DreamCellBodyEvolution.Create(juvenile.seed, keywordProfile.albumDream, juvenile.kind);
+            RequireGeneration(target.Agent.ApplyEvolution(juvenile, target.Agent.CaptureMotionLibrary(), preserveCellLearning: false),
+                "nearby rollback fixture could not bind its independent juvenile checkpoint");
             DreamCreatureMorphology checkpoint = target.Agent.CaptureMorphology();
             string savedCells = JsonUtility.ToJson(checkpoint.cellBody);
             target.Lineage.previousMorphology = CloneDreamCreatureMorphology(checkpoint);
